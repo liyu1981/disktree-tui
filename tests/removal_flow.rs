@@ -101,3 +101,55 @@ fn marks_reject_root_and_nested_conflicts() {
     );
     assert!(app.message.contains("parent"), "{}", app.message);
 }
+
+#[test]
+fn context_menu_marks_and_navigates() {
+    use disktree_tui::app::ContextAction;
+    let (_dir, mut app) = fixture();
+    app.refresh_view(20);
+    app.selected_index = 0;
+    app.refresh_view(20);
+    // Right-click on the selection offers Open/Mark/Review/Copy/Parent.
+    app.open_context_menu(10, 5, Some(app.selection));
+    let labels: Vec<&str> = app
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .items()
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect();
+    assert!(labels.contains(&"Open folder"));
+    assert!(labels.contains(&"Mark"));
+    app.run_context_action(ContextAction::ToggleMark);
+    assert_eq!(app.marks.len(), 1);
+    app.run_context_action(ContextAction::Parent);
+    assert!(app.message.contains("root") || app.current == 0);
+}
+
+#[test]
+fn ancestors_are_root_first() {
+    let (_dir, mut app) = fixture();
+    app.refresh_view(20);
+    app.selected_index = 0;
+    app.refresh_view(20);
+    app.enter();
+    let chain = app.ancestors();
+    assert!(chain.len() >= 2);
+    assert_eq!(chain.first().map(|(_, id)| *id), Some(0));
+    assert_eq!(chain.last().map(|(_, id)| *id), Some(app.current));
+}
+
+#[test]
+fn navigate_to_breadcrumb_target() {
+    let (_dir, mut app) = fixture();
+    app.refresh_view(20);
+    app.selected_index = 0;
+    app.refresh_view(20);
+    let first_child = app.selected_node().unwrap().id;
+    app.enter();
+    assert_eq!(app.current, first_child);
+    app.navigate_to(0);
+    assert_eq!(app.current, 0);
+    assert!(!app.history_back.is_empty());
+}

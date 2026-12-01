@@ -238,3 +238,21 @@ fn map_kind_colors_120x40() {
     app.state.color_mode = disktree_tui::state::ColorMode::Kind;
     insta::assert_snapshot!("map_kind_colors_120x40", render(&mut app, 120, 40));
 }
+
+#[test]
+fn context_menu_120x40() {
+    let (_dir, mut app) = fixture();
+    app.refresh_view(20);
+    app.selected_index = 0;
+    app.refresh_view(20);
+    app.open_context_menu(40, 12, Some(app.selection));
+    insta::assert_snapshot!("context_menu_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn narrow_sidebar_overlay_80x24() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    app.state.sidebar_overlay = true;
+    insta::assert_snapshot!("narrow_sidebar_overlay_80x24", render(&mut app, 80, 24));
+}

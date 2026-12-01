@@ -51,25 +51,104 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_removal_report(frame, area, &theme, report);
     }
     if app.show_help {
-        draw_help(frame, area, &theme);
+        draw_help(frame, area, &theme, app.help_scroll);
     }
     if app.scan.is_some() {
         draw_progress(frame, area, app);
     }
+    if app.context_menu.is_some() {
+        draw_context_menu(frame, area, app);
+    }
 }
 
 fn draw_body(frame: &mut Frame, area: Rect, app: &mut App) {
+    app.last_body_width = area.width;
     let wide = area.width >= 104 && !app.state.sidebar_hidden;
     if wide {
+        let sidebar = app.state.sidebar_width.clamp(30, 44);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(40), Constraint::Length(38)])
+            .constraints([Constraint::Min(40), Constraint::Length(sidebar)])
             .split(area);
         draw_main_panel(frame, cols[0], app);
         draw_sidebar(frame, cols[1], app);
     } else {
         draw_main_panel(frame, area, app);
+        // Narrow terminals show the sidebar as an explicit overlay (t), so the map keeps the
+        // full width by default.
+        if app.state.sidebar_overlay {
+            let width = (area.width.saturating_sub(4)).clamp(30, 60);
+            let popup = Rect {
+                x: area.right().saturating_sub(width + 1),
+                y: area.y + 1,
+                width,
+                height: area.height.saturating_sub(2),
+            };
+            opaque(frame, popup, &app.theme);
+            draw_sidebar(frame, popup, app);
+        }
     }
+}
+
+fn draw_context_menu(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
+    let Some(menu) = app.context_menu.as_ref() else {
+        return;
+    };
+    let items = menu.items();
+    let width = items
+        .iter()
+        .map(|(_, label)| label.width() + 4)
+        .max()
+        .unwrap_or(16)
+        .max(18) as u16;
+    let height = items.len() as u16 + 2;
+    let x = menu.x.min(area.right().saturating_sub(width + 1));
+    let y = menu.y.min(area.bottom().saturating_sub(height + 1));
+    let popup = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    opaque(frame, popup, &theme);
+    let title = truncate(
+        &menu
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| menu.path.display().to_string()),
+        width.saturating_sub(4) as usize,
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
+        .border_style(Style::default().fg(theme.accent))
+        .title(Span::styled(title, Style::default().fg(theme.muted)));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let buf = frame.buffer_mut();
+    app.context_menu_rects.clear();
+    for (index, (_, label)) in items.iter().enumerate() {
+        let row = Rect {
+            x: inner.x,
+            y: inner.y + index as u16,
+            width: inner.width,
+            height: 1,
+        };
+        if row.y >= inner.bottom() {
+            break;
+        }
+        app.context_menu_rects.push(row);
+        buf.set_stringn(
+            row.x + 1,
+            row.y,
+            truncate(label, inner.width.saturating_sub(2) as usize),
+            inner.width.saturating_sub(2) as usize,
+            Style::default().fg(theme.text),
+        );
+    }
+    let _ = items;
 }
 
 fn draw_main_panel(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -80,10 +159,14 @@ fn draw_main_panel(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-fn draw_topbar(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
+    let root_name = app
+        .root_path()
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| app.root_path().display().to_string());
     let root = app.root.as_ref();
-    let root_name = root.map(|node| node.name.clone()).unwrap_or_default();
     let total_size = root.map(|node| node.size).unwrap_or(0);
     let total_files = root.map(|node| node.files).unwrap_or(0);
 
@@ -130,45 +213,102 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(theme.muted),
         ),
     ]);
-    let crumb = breadcrumb(app, area.width.saturating_sub(2) as usize);
-    let crumb_line = Line::from(vec![
-        Span::styled("  ", Style::default()),
-        Span::styled(
-            truncate(&crumb, area.width.saturating_sub(4) as usize),
-            Style::default().fg(theme.muted),
-        ),
-    ]);
     let block = Block::default()
         .borders(Borders::BOTTOM)
         .border_style(Style::default().fg(theme.line));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(vec![title, crumb_line, meta]), inner);
+    frame.render_widget(Paragraph::new(vec![title, Line::from(""), meta]), inner);
+    draw_breadcrumbs(frame, inner, app);
 }
 
-fn breadcrumb(app: &App, width: usize) -> String {
-    let root = app.root_path();
-    let current = app.current_path();
-    let root_label = root
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| root.display().to_string());
-    let mut parts = vec![root_label];
-    if let Ok(relative) = current.strip_prefix(&root) {
-        for segment in relative.components() {
-            parts.push(segment.as_os_str().to_string_lossy().to_string());
+/// Render the breadcrumb row and record clickable segments.
+fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
+    let theme = app.theme;
+    app.breadcrumb_rects.clear();
+    if inner.height < 2 {
+        return;
+    }
+    let y = inner.y + 1;
+    let chain = app.ancestors();
+    if chain.is_empty() {
+        return;
+    }
+    let available = inner.width.saturating_sub(2) as usize;
+    // Decide which segments fit; keep the root and the last two, collapse the middle.
+    let labels: Vec<String> = if chain
+        .iter()
+        .map(|(label, _)| label.width() + 3)
+        .sum::<usize>()
+        <= available
+    {
+        chain.iter().map(|(label, _)| label.clone()).collect()
+    } else if chain.len() <= 3 {
+        chain.iter().map(|(label, _)| label.clone()).collect()
+    } else {
+        let mut labels = vec![chain[0].0.clone(), "…".to_string()];
+        labels.extend(
+            chain
+                .iter()
+                .skip(chain.len() - 2)
+                .map(|(label, _)| label.clone()),
+        );
+        labels
+    };
+    // Map display labels back to ids where possible; the collapsed "…" maps to no id.
+    let collapsed = labels.len() < chain.len();
+    let mut x = inner.x + 2;
+    let buf = frame.buffer_mut();
+    for (position, label) in labels.iter().enumerate() {
+        if x >= inner.x + inner.width {
+            break;
+        }
+        let is_last = position + 1 == labels.len();
+        let width = (label.width() + if is_last { 0 } else { 3 }) as u16;
+        let truncated = truncate(
+            label,
+            width.saturating_sub(if is_last { 0 } else { 3 }) as usize,
+        );
+        let shown_width = truncated.width() as u16;
+        let target_id = if collapsed {
+            if position == 0 {
+                chain.first().map(|(_, id)| *id)
+            } else if position >= 2 {
+                chain
+                    .get(chain.len() - (labels.len() - position))
+                    .map(|(_, id)| *id)
+            } else {
+                None
+            }
+        } else {
+            chain.get(position).map(|(_, id)| *id)
+        };
+        let style = if is_last {
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        buf.set_stringn(x, y, &truncated, truncated.width(), style);
+        if let Some(id) = target_id {
+            app.breadcrumb_rects.push((
+                Rect {
+                    x,
+                    y,
+                    width: shown_width.min(inner.width),
+                    height: 1,
+                },
+                id,
+            ));
+        }
+        x += shown_width;
+        if !is_last {
+            let sep = " › ";
+            if x + 3 <= inner.x + inner.width {
+                buf.set_stringn(x, y, sep, 3, Style::default().fg(theme.line));
+            }
+            x += 3;
         }
     }
-    let full = parts.join(" › ");
-    if full.width() <= width {
-        return full;
-    }
-    if parts.len() <= 3 {
-        return truncate(&full, width);
-    }
-    let head = parts.first().cloned().unwrap_or_default();
-    let tail: Vec<String> = parts.iter().skip(parts.len() - 2).cloned().collect();
-    truncate(&format!("{head} › … › {}", tail.join(" › ")), width)
 }
 
 fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -1436,9 +1576,9 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme) {
+fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme, scroll: usize) {
     let width = area.width.min(78);
-    let height = area.height.min(34);
+    let height = area.height.min(36);
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
     let block = Block::default()
@@ -1466,6 +1606,7 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme) {
         Line::from("  s / S           sort / reverse"),
         Line::from("  /               filter direct children"),
         Line::from("  Tab             cycle sidebar page     t toggle sidebar"),
+        Line::from("  c               color mode: size / kind"),
         Line::from("  + - 0           zoom in / out / fit"),
         Line::from("  Shift+arrows    pan the map when zoomed"),
         Line::from("  Ctrl+wheel      zoom the map at the cursor"),
@@ -1482,6 +1623,13 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme) {
         Line::from("  p / Ctrl+L      scan another path"),
         Line::from("  Ctrl+R          rescan the current root"),
         Line::from("  y               copy the selected path (OSC 52)"),
+        Line::from("  e               list unreadable paths (when the scan had errors)"),
+        Line::from(""),
+        section("Mouse"),
+        Line::from("  click           select; click again to open"),
+        Line::from("  right click     context menu"),
+        Line::from("  wheel           scroll the list; Ctrl+wheel zooms the map"),
+        Line::from("  breadcrumb      click a segment to jump there"),
         Line::from("  Esc             cancel scan / clear filter / fit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1493,7 +1641,9 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme) {
             Style::default().fg(theme.muted),
         )),
     ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    let scroll = scroll.min(lines.len().saturating_sub(inner.height as usize));
+    let visible: Vec<Line> = lines.into_iter().skip(scroll).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
 }
 
 fn draw_too_small(frame: &mut Frame, area: Rect, theme: &Theme) {

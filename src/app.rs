@@ -93,6 +93,60 @@ impl ReviewState {
     }
 }
 
+/// A right-click context menu anchored at a screen position.
+pub struct ContextMenu {
+    pub x: u16,
+    pub y: u16,
+    pub node: Option<NodeId>,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub aggregate: bool,
+    pub marked: bool,
+    pub is_root: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextAction {
+    Open,
+    ToggleMark,
+    Review,
+    CopyPath,
+    Parent,
+}
+
+impl ContextMenu {
+    /// Items offered for this target; the first four are always present so keyboard/mouse users
+    /// see a stable menu.
+    pub fn items(&self) -> Vec<(ContextAction, &'static str)> {
+        let mut items = Vec::new();
+        if self.is_dir && !self.aggregate {
+            items.push((ContextAction::Open, "Open folder"));
+        }
+        if !self.aggregate && !self.is_root {
+            items.push((
+                ContextAction::ToggleMark,
+                if self.marked { "Unmark" } else { "Mark" },
+            ));
+        }
+        items.push((ContextAction::Review, "Review marked"));
+        items.push((ContextAction::CopyPath, "Copy path"));
+        items.push((ContextAction::Parent, "Parent folder"));
+        items
+    }
+}
+
+impl ContextAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            ContextAction::Open => "Open folder",
+            ContextAction::ToggleMark => "Mark / unmark",
+            ContextAction::Review => "Review marked",
+            ContextAction::CopyPath => "Copy path",
+            ContextAction::Parent => "Parent folder",
+        }
+    }
+}
+
 /// A typed confirmation (Empty Trash, quit with marks).
 pub struct ConfirmState {
     pub kind: ConfirmKind,
@@ -205,6 +259,7 @@ pub struct App {
     pub filter_input: Option<InputState>,
     pub path_input: Option<InputState>,
     pub show_help: bool,
+    pub help_scroll: usize,
     pub message: String,
     pub should_quit: bool,
     pub scan: Option<ScanHandle>,
@@ -218,6 +273,13 @@ pub struct App {
     pub removal: Option<RemovalHandle>,
     pub removal_progress: Option<RemovalSnapshot>,
     pub removal_result: Option<RemovalReport>,
+    pub context_menu: Option<ContextMenu>,
+    pub context_menu_rects: Vec<Rect>,
+    pub breadcrumb_rects: Vec<(Rect, NodeId)>,
+    /// Width of the body area from the last draw, so keys can adapt to the layout.
+    pub last_body_width: u16,
+    title: Option<String>,
+    pub pending_toast: Option<String>,
     pub hover: Option<NodeId>,
     pub generation: u64,
     pub map_zoom: f64,
@@ -260,6 +322,7 @@ impl App {
             filter_input: None,
             path_input: None,
             show_help: false,
+            help_scroll: 0,
             message: String::new(),
             should_quit: false,
             scan: None,
@@ -273,6 +336,12 @@ impl App {
             removal: None,
             removal_progress: None,
             removal_result: None,
+            context_menu: None,
+            context_menu_rects: Vec::new(),
+            breadcrumb_rects: Vec::new(),
+            last_body_width: u16::MAX,
+            title: None,
+            pending_toast: None,
             hover: None,
             generation: 0,
             map_zoom: 1.0,
@@ -480,6 +549,32 @@ impl App {
         self.index.as_ref()?.node(self.selection).ok().flatten()
     }
 
+    /// Root-to-current chain of directory ids, used by clickable breadcrumbs.
+    pub fn ancestors(&self) -> Vec<(String, NodeId)> {
+        let mut chain = Vec::new();
+        let Some(index) = self.index.as_ref() else {
+            return chain;
+        };
+        let mut current = Some(self.current);
+        while let Some(id) = current {
+            let Ok(Some(node)) = index.node(id) else {
+                break;
+            };
+            let label = if node.parent.is_none() {
+                self.root_path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| node.name.clone())
+            } else {
+                node.name.clone()
+            };
+            chain.push((label, id));
+            current = node.parent;
+        }
+        chain.reverse();
+        chain
+    }
+
     pub fn root_path(&self) -> PathBuf {
         self.root
             .as_ref()
@@ -560,6 +655,33 @@ impl App {
         }
     }
 
+    /// Jump to an indexed directory (breadcrumbs, history, context menu).
+    pub fn navigate_to(&mut self, id: NodeId) {
+        if id == self.current {
+            return;
+        }
+        let Some(node) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.node(id).ok().flatten())
+        else {
+            return;
+        };
+        if !node.kind.is_dir() {
+            self.selection = id;
+            return;
+        }
+        self.history_back.push(self.current);
+        self.history_forward.clear();
+        self.current = id;
+        self.selection = id;
+        self.selected_index = 0;
+        self.filter = None;
+        self.reset_map();
+        self.refresh_view(self.last_list_height);
+        self.dirty = true;
+    }
+
     pub fn go_parent(&mut self) {
         let Some(current) = self.current_node() else {
             return;
@@ -594,6 +716,24 @@ impl App {
         }
     }
 
+    /// Title for the terminal window, refreshed when the location changes.
+    pub fn take_title(&mut self) -> Option<String> {
+        let title = format!(
+            "disktree-tui · {}{}",
+            self.current_path().display(),
+            if self.marks.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} marked", self.marks.len())
+            }
+        );
+        if self.title.as_deref() == Some(title.as_str()) {
+            return None;
+        }
+        self.title = Some(title.clone());
+        Some(title)
+    }
+
     pub fn save_state(&mut self) -> anyhow::Result<()> {
         self.state.last_path = Some(self.current_path());
         self.state.theme = if self.options.no_color {
@@ -612,6 +752,10 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         if key.kind != crossterm::event::KeyEventKind::Press {
+            return;
+        }
+        if self.context_menu.is_some() {
+            self.handle_context_key(key);
             return;
         }
         if self.removal_result.is_some() {
@@ -639,9 +783,23 @@ impl App {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::F(1) => {
                     self.show_help = false;
+                    self.help_scroll = 0;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                }
+                KeyCode::PageDown | KeyCode::Char(' ') => {
+                    self.help_scroll = self.help_scroll.saturating_add(10);
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(10);
                 }
                 _ => {}
             }
+            self.dirty = true;
             return;
         }
 
@@ -744,7 +902,24 @@ impl App {
                 self.message = format!("View: {}", self.state.view);
             }
             KeyCode::Char('t') => {
-                self.state.sidebar_hidden = !self.state.sidebar_hidden;
+                // Wide terminals collapse the sidebar; narrow ones show it as an overlay.
+                if self.last_body_width >= 104 {
+                    self.state.sidebar_hidden = !self.state.sidebar_hidden;
+                } else {
+                    self.state.sidebar_overlay = !self.state.sidebar_overlay;
+                }
+                self.message = format!(
+                    "Sidebar: {}",
+                    if self.state.sidebar_hidden && self.state.sidebar_overlay {
+                        "hidden"
+                    } else if self.state.sidebar_overlay {
+                        "overlay"
+                    } else if self.state.sidebar_hidden {
+                        "hidden"
+                    } else {
+                        "shown"
+                    }
+                );
             }
             KeyCode::Tab => {
                 self.sidebar_page = (self.sidebar_page + 1) % 3;
@@ -1043,8 +1218,12 @@ impl App {
 
     pub fn copy_selected_path(&mut self) {
         let path = self.selected_path();
-        write_clipboard(&path.display().to_string());
-        self.message = format!("Copied {} (OSC 52).", path.display());
+        let delivered = write_clipboard(&path.display().to_string());
+        self.message = if delivered {
+            format!("Copied {} (OSC 52 clipboard).", path.display())
+        } else {
+            format!("Clipboard unavailable; selected path: {}", path.display())
+        };
         self.dirty = true;
     }
 
@@ -1130,6 +1309,78 @@ impl App {
         self.removal = Some(remove::start(root, root_device, items, mode));
         self.removal_progress = Some(RemovalSnapshot::default());
         self.message = format!("{}…", mode.label());
+        self.dirty = true;
+    }
+
+    pub fn open_context_menu(&mut self, x: u16, y: u16, node: Option<NodeId>) {
+        if let Some(node) = node {
+            self.select_map_tile(node);
+        }
+        let path = self.selected_path();
+        let selected = self.selected_node();
+        let is_root = self.selection == 0;
+        self.context_menu = Some(ContextMenu {
+            x,
+            y,
+            node,
+            marked: self.marks.contains_path(&path) || self.marks.contains_node(self.selection),
+            path,
+            is_dir: selected
+                .as_ref()
+                .map(|node| node.kind.is_dir())
+                .unwrap_or(false),
+            aggregate: node.map(|id| id < 0).unwrap_or(false),
+            is_root,
+        });
+        self.dirty = true;
+    }
+
+    fn handle_context_key(&mut self, key: KeyEvent) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let items = menu.items();
+        let action = match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => None,
+            KeyCode::Char('o') | KeyCode::Enter => Some(ContextAction::Open),
+            KeyCode::Char(' ') => Some(ContextAction::ToggleMark),
+            KeyCode::Char('R') => Some(ContextAction::Review),
+            KeyCode::Char('y') => Some(ContextAction::CopyPath),
+            KeyCode::Backspace => Some(ContextAction::Parent),
+            _ => None,
+        };
+        self.context_menu = None;
+        let Some(action) = action else {
+            self.dirty = true;
+            return;
+        };
+        if !items.iter().any(|(candidate, _)| *candidate == action) {
+            self.message = format!("{} is not available here.", action.label());
+        } else {
+            self.run_context_action(action);
+        }
+        self.dirty = true;
+    }
+
+    pub fn run_context_action(&mut self, action: ContextAction) {
+        match action {
+            ContextAction::Open => self.enter(),
+            ContextAction::ToggleMark => self.toggle_mark(),
+            ContextAction::Review => self.open_review(),
+            ContextAction::CopyPath => self.copy_selected_path(),
+            ContextAction::Parent => self.go_parent(),
+        }
+    }
+
+    pub fn activate_context_item(&mut self, index: usize) {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return;
+        };
+        let action = menu.items().get(index).map(|(action, _)| *action);
+        self.context_menu = None;
+        if let Some(action) = action {
+            self.run_context_action(action);
+        }
         self.dirty = true;
     }
 
@@ -1320,8 +1571,32 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        if self.review.is_some() || self.confirm.is_some() {
+        if self.review.is_some() || self.confirm.is_some() || self.removal.is_some() {
             return;
+        }
+        if self.context_menu.is_some() {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let point = (mouse.column, mouse.row);
+                    if let Some(index) = self
+                        .context_menu_rects
+                        .iter()
+                        .position(|rect| contains(*rect, point))
+                    {
+                        self.activate_context_item(index);
+                    } else {
+                        self.context_menu = None;
+                        self.dirty = true;
+                    }
+                    return;
+                }
+                MouseEventKind::Down(MouseButton::Right) | MouseEventKind::Up(_) => {
+                    self.context_menu = None;
+                    self.dirty = true;
+                    return;
+                }
+                _ => {}
+            }
         }
         let ctrl = mouse
             .modifiers
@@ -1356,8 +1631,38 @@ impl App {
                     self.dirty = true;
                 }
             }
+            MouseEventKind::Down(MouseButton::Right) => {
+                let point = (mouse.column, mouse.row);
+                if contains(self.list_rect, point) && self.state.view == "list" {
+                    let row = mouse.row.saturating_sub(self.list_rect.y + 1) as usize;
+                    let index = self.items_offset + row;
+                    if (index as u64) < self.total_items {
+                        self.selected_index = index;
+                        self.refresh_view(self.last_list_height);
+                    }
+                    self.open_context_menu(mouse.column, mouse.row, Some(self.selection));
+                    return;
+                }
+                if let Some(tile) = self
+                    .map_projection(self.last_map_rect)
+                    .hit(mouse.column, mouse.row)
+                {
+                    self.open_context_menu(mouse.column, mouse.row, Some(tile.id));
+                    return;
+                }
+                self.open_context_menu(mouse.column, mouse.row, None);
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let point = (mouse.column, mouse.row);
+                if let Some(target) = self
+                    .breadcrumb_rects
+                    .iter()
+                    .find(|(rect, _)| contains(*rect, point))
+                    .map(|(_, id)| *id)
+                {
+                    self.navigate_to(target);
+                    return;
+                }
                 if contains(self.list_rect, point)
                     && self.list_rect.height > 0
                     && self.state.view == "list"
@@ -1529,13 +1834,17 @@ fn fs_metadata_dev(path: &std::path::Path) -> Option<u64> {
         .map(|metadata| metadata.dev())
 }
 
-fn write_clipboard(text: &str) {
-    use std::io::Write;
+/// Send an OSC 52 clipboard request. Returns false when it cannot be delivered (NO_COLOR-like
+/// environments or a closed stdout), so the caller can show the path instead.
+fn write_clipboard(text: &str) -> bool {
+    use std::io::{IsTerminal, Write};
+    let mut out = std::io::stdout();
+    if !out.is_terminal() {
+        return false;
+    }
     let encoded = base64_encode(text.as_bytes());
     let sequence = format!("\x1b]52;c;{encoded}\x07");
-    let mut out = std::io::stdout();
-    let _ = out.write_all(sequence.as_bytes());
-    let _ = out.flush();
+    out.write_all(sequence.as_bytes()).is_ok() && out.flush().is_ok()
 }
 
 fn base64_encode(input: &[u8]) -> String {

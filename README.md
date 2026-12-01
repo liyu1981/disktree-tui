@@ -9,11 +9,11 @@ a nested treemap sized by real disk usage, inspect what is large, mark items,
 review the full paths, and move them to the system Trash without leaving the
 terminal.
 
-> Status: Phase 4 (marking and removal). Scanner, SQLite index, list/map views,
-> filtering, sorting, persistent state, marks, Review, Trash, permanent
-> deletion, Empty Trash, themes, and color modes are working. Mouse polish,
-> documentation, and release hardening follow. See
-> [`docs/phases.md`](docs/phases.md) for the execution plan.
+> Status: Phase 5 (polish). Scanner, SQLite index, list/map views, filtering,
+> sorting, persistent state, marks, Review, Trash, permanent deletion, Empty
+> Trash, themes, color modes, mouse support, and responsive layouts are working.
+> Release hardening follows. See [`docs/phases.md`](docs/phases.md) for the
+> execution plan.
 
 ## Build
 
@@ -57,6 +57,10 @@ Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 | `D` (in Review) | Permanent deletion (type `DELETE`) |
 | `E` | Empty the Trash (type `EMPTY`) |
 | `y` | Copy the selected path (OSC 52) |
+| `Mouse`: click / double-click | Select / open |
+| `Mouse`: right click | Context menu (open, mark, review, copy, parent) |
+| `Mouse`: wheel, Ctrl+wheel | Scroll the list / zoom the map |
+| `Mouse`: breadcrumb | Jump to that ancestor |
 | `Esc` | Cancel scan / clear filter / fit map |
 
 ## Safety model

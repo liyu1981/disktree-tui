@@ -27,6 +27,7 @@ fn main() -> Result<()> {
     if options.mouse {
         execute!(stdout(), EnableMouseCapture)?;
     }
+    let _ = execute!(stdout(), crossterm::terminal::SetTitle("disktree-tui"));
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -43,6 +44,8 @@ fn main() -> Result<()> {
     }
     let _ = app.save_state();
     let _ = execute!(stdout(), DisableMouseCapture);
+    // Restore the user's shell title before leaving the alternate screen.
+    let _ = execute!(stdout(), crossterm::terminal::SetTitle(""));
     ratatui::try_restore()?;
     result
 }
@@ -53,6 +56,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App, term: &AtomicBool
         if app.dirty {
             terminal.draw(|frame| ui::draw(frame, app))?;
             app.dirty = false;
+        }
+        if let Some(title) = app.take_title() {
+            execute!(stdout(), crossterm::terminal::SetTitle(title))?;
         }
         if app.should_quit || term.load(Ordering::Relaxed) {
             break;

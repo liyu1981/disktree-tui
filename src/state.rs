@@ -49,6 +49,8 @@ pub struct PersistentState {
     pub sidebar_width: u16,
     pub mouse: bool,
     pub sidebar_hidden: bool,
+    /// On narrow terminals the sidebar is hidden by default and shown as an overlay.
+    pub sidebar_overlay: bool,
     pub cell_aspect: f64,
     pub legend: bool,
 }
@@ -69,6 +71,7 @@ impl Default for PersistentState {
             sidebar_width: 36,
             mouse: true,
             sidebar_hidden: false,
+            sidebar_overlay: false,
             cell_aspect: 1.0,
             legend: true,
         }
