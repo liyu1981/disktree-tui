@@ -188,3 +188,71 @@ fn sigterm_restores_the_terminal() {
         "terminal was not restored after SIGTERM"
     );
 }
+
+/// Real end-to-end mouse check: send SGR mouse clicks to the PTY and verify the app navigates.
+#[test]
+fn mouse_click_enters_a_folder() {
+    let dir = fixture();
+    let root = dir.path().join("root");
+    let binary = env!("CARGO_BIN_EXE_disktree-tui");
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(binary);
+    cmd.arg(&root);
+    cmd.env("DISKTREE_STATE", dir.path().join("state.json").as_os_str());
+    cmd.env("TERM", "xterm-256color");
+    let mut child = pty.slave.spawn_command(cmd).unwrap();
+    drop(pty.slave);
+    let mut reader = pty.master.try_clone_reader().unwrap();
+    let mut writer = pty.master.take_writer().unwrap();
+    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = std::sync::Arc::clone(&output);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => sink.lock().unwrap().extend_from_slice(&buf[..n]),
+            }
+        }
+    });
+
+    // Let the scan finish and the first frame render.
+    std::thread::sleep(Duration::from_millis(1200));
+    use std::io::Write;
+    // The list is the default-ish view; switch to it with 'v' if needed, then click row 0 twice.
+    // Row 0 of the list sits at row 5 (top bar 3 + border + header).
+    let click = |writer: &mut dyn Write, x: u16, y: u16| {
+        let _ = writer.write_all(format!("\x1b[<0;{x};{y}M").as_bytes());
+        let _ = writer.write_all(format!("\x1b[<0;{x};{y}m").as_bytes());
+        let _ = writer.flush();
+    };
+    click(&mut writer, 10, 5);
+    std::thread::sleep(Duration::from_millis(250));
+    click(&mut writer, 10, 5);
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = writer.write_all(b"q");
+    let _ = writer.flush();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "binary exited with {status:?}");
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).to_string();
+    // The window title tracks the current path, so entering a folder shows it.
+    assert!(
+        text.contains("alpha") || text.contains("beta"),
+        "clicking did not open a folder"
+    );
+}

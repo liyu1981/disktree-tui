@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::App;
+use crate::app::{App, HitAction, HitRegion};
 use crate::model::{Category, Metric, Node, NodeKind, format_bytes, format_count, format_metric};
 use crate::remove::RemovalMode;
 use crate::state::ColorMode;
@@ -16,6 +16,8 @@ use crate::treemap;
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let theme = app.theme;
+    // Rebuilt every frame: nothing may stay clickable after it stops being drawn.
+    app.hit_regions.clear();
     frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), area);
 
     if area.width < 60 || area.height < 18 {
@@ -37,10 +39,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_status(frame, rows[2], app);
 
     if let Some(review) = &app.review {
-        draw_review(frame, area, &theme, review);
+        draw_review(frame, area, &theme, review, &mut app.hit_regions);
     }
     if let Some(confirm) = &app.confirm {
-        draw_confirm(frame, area, &theme, confirm);
+        draw_confirm(frame, area, &theme, confirm, &mut app.hit_regions);
     }
     if let Some(removal) = &app.removal_progress
         && app.removal.is_some()
@@ -48,10 +50,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_removal(frame, area, &theme, removal);
     }
     if let Some(report) = &app.removal_result {
-        draw_removal_report(frame, area, &theme, report);
+        draw_removal_report(frame, area, &theme, report, &mut app.hit_regions);
     }
     if app.show_help {
-        draw_help(frame, area, &theme, app.help_scroll);
+        draw_help(frame, area, &theme, app.help_scroll, &mut app.hit_regions);
     }
     if app.scan.is_some() {
         draw_progress(frame, area, app);
@@ -112,6 +114,7 @@ fn draw_context_menu(frame: &mut Frame, area: Rect, app: &mut App) {
         height,
     };
     opaque(frame, popup, &theme);
+    app.hit_regions.push((popup, HitAction::Swallow));
     let title = truncate(
         &menu
             .path
@@ -128,7 +131,6 @@ fn draw_context_menu(frame: &mut Frame, area: Rect, app: &mut App) {
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let buf = frame.buffer_mut();
-    app.context_menu_rects.clear();
     for (index, (_, label)) in items.iter().enumerate() {
         let row = Rect {
             x: inner.x,
@@ -139,7 +141,7 @@ fn draw_context_menu(frame: &mut Frame, area: Rect, app: &mut App) {
         if row.y >= inner.bottom() {
             break;
         }
-        app.context_menu_rects.push(row);
+        app.hit_regions.push((row, HitAction::ContextItem(index)));
         buf.set_stringn(
             row.x + 1,
             row.y,
@@ -225,7 +227,6 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
 /// Render the breadcrumb row and record clickable segments.
 fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
     let theme = app.theme;
-    app.breadcrumb_rects.clear();
     if inner.height < 2 {
         return;
     }
@@ -290,14 +291,14 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
         };
         buf.set_stringn(x, y, &truncated, truncated.width(), style);
         if let Some(id) = target_id {
-            app.breadcrumb_rects.push((
+            app.hit_regions.push((
                 Rect {
                     x,
                     y,
                     width: shown_width.min(inner.width),
                     height: 1,
                 },
-                id,
+                HitAction::Breadcrumb(id),
             ));
         }
         x += shown_width;
@@ -366,6 +367,12 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     let tiles = app.map_projection(inner).tiles.clone();
+    for tile in &tiles {
+        let clip = clip_rect(tile.rect, inner);
+        if clip.width > 0 && clip.height > 0 {
+            app.hit_regions.push((clip, HitAction::MapTile(tile.id)));
+        }
+    }
     if !tiles.is_empty() {
         // Only the outermost row of tiles draws frames. Deeper tiles are labelled inside their
         // parent's frame, which avoids stacking box borders inside each other.
@@ -735,10 +742,18 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     let visible = inner.height.saturating_sub(1) as usize;
     let mut y = inner.y + 1;
     for (i, node) in app.items.iter().enumerate().take(visible) {
-        let _ = i;
         if y >= inner.bottom() {
             break;
         }
+        app.hit_regions.push((
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+            HitAction::ListRow(app.items_offset + i),
+        ));
         let selected = node.id == app.selection;
         let node_path = app.node_path(node.id);
         let marked = app.marks.contains_path(&node_path);
@@ -894,27 +909,100 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     let page = app.sidebar_page % 3;
-    let title = match page {
-        0 => " CONTENTS ",
-        1 => " DETAILS ",
-        _ => " DISK ",
-    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.line))
-        .title(Span::styled(title, Style::default().fg(theme.muted)));
+        .border_style(Style::default().fg(theme.line));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let width = inner.width.max(1) as usize;
+    if inner.width < 4 || inner.height < 2 {
+        return;
+    }
+
+    // Page tabs double as the panel title and are clickable.
+    let mut tabs: Vec<(String, u8)> = vec![
+        ("Contents".to_string(), 0),
+        ("Details".to_string(), 1),
+        ("Disk".to_string(), 2),
+    ];
+    let available = inner.width as usize;
+    let mut used = 0usize;
+    let mut shown = Vec::new();
+    for (label, index) in tabs.drain(..) {
+        let chip = format!(" {label} ");
+        let chip_width = chip.width();
+        if used + chip_width > available {
+            break;
+        }
+        shown.push((chip, index));
+        used += chip_width;
+    }
+    let buf = frame.buffer_mut();
+    let mut x = inner.x;
+    for (chip, index) in &shown {
+        let style = if *index == page {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted).bg(theme.panel)
+        };
+        buf.set_stringn(x, inner.y, chip, chip.width(), style);
+        app.hit_regions.push((
+            Rect {
+                x,
+                y: inner.y,
+                width: chip.width() as u16,
+                height: 1,
+            },
+            HitAction::SidebarTab(*index),
+        ));
+        x += chip.width() as u16;
+    }
+
+    let body = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height.saturating_sub(1),
+    };
+    let width = body.width.max(1) as usize;
     let lines = match page {
         0 => contents_lines(app, width),
         1 => details_lines(app, width),
         _ => disk_lines(app, width),
     };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    // Contents rows map to list rows: two header lines, then one row per item.
+    if page == 0 {
+        let row_y = body.y + 2;
+        for index in 0..app.items.len().min(16) {
+            let y = row_y + index as u16;
+            if y >= body.bottom() {
+                break;
+            }
+            app.hit_regions.push((
+                Rect {
+                    x: body.x,
+                    y,
+                    width: body.width,
+                    height: 1,
+                },
+                HitAction::SidebarRow(app.items_offset + index),
+            ));
+        }
+    }
+    let buf = frame.buffer_mut();
+    let mut line_y = body.y;
+    for line in lines {
+        if line_y >= body.bottom() {
+            break;
+        }
+        buf.set_line(body.x, line_y, &line, body.width);
+        line_y += 1;
+    }
 }
 
 fn contents_lines(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -1212,11 +1300,18 @@ fn draw_input_line(
     );
 }
 
-fn draw_review(frame: &mut Frame, area: Rect, theme: &Theme, review: &crate::app::ReviewState) {
+fn draw_review(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    review: &crate::app::ReviewState,
+    hits: &mut Vec<HitRegion>,
+) {
     let width = area.width.saturating_sub(4).clamp(40, 96);
     let height = area.height.saturating_sub(4).clamp(12, 28);
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
+    hits.push((popup, HitAction::Swallow));
     let title = if review.mode == RemovalMode::Permanent {
         " Permanently delete "
     } else {
@@ -1275,6 +1370,20 @@ fn draw_review(frame: &mut Frame, area: Rect, theme: &Theme, review: &crate::app
         .saturating_sub(visible.saturating_sub(1))
         .max(review.scroll.min(review.items.len().saturating_sub(1)));
     for (offset, mark) in review.items.iter().enumerate().skip(scroll).take(visible) {
+        // Rows are clickable from the top of the scrollable area; the vector grows as lines are
+        // pushed, so derive the row from the current line count.
+        let row_y = inner.y + lines.len() as u16;
+        if row_y < inner.bottom() {
+            hits.push((
+                Rect {
+                    x: inner.x,
+                    y: row_y,
+                    width: inner.width,
+                    height: 1,
+                },
+                HitAction::ReviewRow(offset),
+            ));
+        }
         let focused = offset == review.focus;
         let style = if focused {
             Style::default()
@@ -1343,23 +1452,73 @@ fn draw_review(frame: &mut Frame, area: Rect, theme: &Theme, review: &crate::app
             Style::default().fg(theme.danger),
         )));
     } else {
-        let actions = match review.mode {
-            RemovalMode::Trash => "x exclude   Enter Move to Trash   D Permanent   Esc back",
-            RemovalMode::Permanent => "x exclude   Enter type DELETE   Esc back",
-        };
-        lines.push(Line::from(Span::styled(
-            truncate(actions, inner.width as usize),
-            Style::default().fg(theme.muted),
-        )));
+        lines.push(Line::from(""));
     }
+
+    let actions_y = inner.bottom().saturating_sub(1);
     frame.render_widget(Paragraph::new(lines), inner);
+
+    if review.confirm_input.is_none() && review.error.is_none() && inner.height >= 4 {
+        let chips: Vec<(&str, HitAction)> = match review.mode {
+            RemovalMode::Trash => vec![
+                (" x exclude ", HitAction::ReviewExclude),
+                (" Enter Move to Trash ", HitAction::ReviewTrash),
+                (" D Permanent ", HitAction::ReviewPermanent),
+                (" Esc back ", HitAction::ReviewBack),
+            ],
+            RemovalMode::Permanent => vec![
+                (" x exclude ", HitAction::ReviewExclude),
+                (" D Permanent ", HitAction::ReviewPermanent),
+                (" Esc back ", HitAction::ReviewBack),
+            ],
+        };
+        let buf = frame.buffer_mut();
+        let mut x = inner.x;
+        for (index, (label, action)) in chips.into_iter().enumerate() {
+            let width = label.width() as u16;
+            if x + width > inner.right() {
+                break;
+            }
+            let primary = index == 1;
+            let style = if primary {
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(if review.mode == RemovalMode::Permanent {
+                        theme.danger
+                    } else {
+                        theme.accent
+                    })
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            buf.set_stringn(x, actions_y, label, width as usize, style);
+            hits.push((
+                Rect {
+                    x,
+                    y: actions_y,
+                    width,
+                    height: 1,
+                },
+                action,
+            ));
+            x += width + 1;
+        }
+    }
 }
 
-fn draw_confirm(frame: &mut Frame, area: Rect, theme: &Theme, confirm: &crate::app::ConfirmState) {
+fn draw_confirm(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    confirm: &crate::app::ConfirmState,
+    hits: &mut Vec<HitRegion>,
+) {
     let width = area.width.saturating_sub(6).clamp(36, 76);
     let height = 10;
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
+    hits.push((popup, HitAction::Swallow));
     let block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(theme.panel))
@@ -1388,13 +1547,40 @@ fn draw_confirm(frame: &mut Frame, area: Rect, theme: &Theme, confirm: &crate::a
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Enter confirm   Esc cancel",
-            Style::default().fg(theme.muted),
-        )),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
+
+    let y = inner.bottom().saturating_sub(1);
+    let buf = frame.buffer_mut();
+    let mut x = inner.x;
+    for (label, action, primary) in [
+        (" Enter confirm ", HitAction::ConfirmSubmit, true),
+        (" Esc cancel ", HitAction::ConfirmCancel, false),
+    ] {
+        let width = label.width() as u16;
+        if x + width > inner.right() {
+            break;
+        }
+        let style = if primary {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.danger)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        buf.set_stringn(x, y, label, width as usize, style);
+        hits.push((
+            Rect {
+                x,
+                y,
+                width,
+                height: 1,
+            },
+            action,
+        ));
+        x += width + 1;
+    }
 }
 
 fn draw_removal(
@@ -1440,6 +1626,7 @@ fn draw_removal_report(
     area: Rect,
     theme: &Theme,
     report: &crate::remove::RemovalReport,
+    hits: &mut Vec<HitRegion>,
 ) {
     let width = area.width.saturating_sub(6).clamp(36, 80);
     let height = (report.errors.len() as u16 + 8)
@@ -1447,6 +1634,7 @@ fn draw_removal_report(
         .max(10);
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
+    hits.push((popup, HitAction::Dismiss));
     let ok = report.errors.is_empty();
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1576,11 +1764,18 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme, scroll: usize) {
+fn draw_help(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    scroll: usize,
+    hits: &mut Vec<HitRegion>,
+) {
     let width = area.width.min(78);
     let height = area.height.min(36);
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
+    hits.push((popup, HitAction::Dismiss));
     let block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(theme.panel))
@@ -1626,10 +1821,13 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme, scroll: usize) {
         Line::from("  e               list unreadable paths (when the scan had errors)"),
         Line::from(""),
         section("Mouse"),
-        Line::from("  click           select; click again to open"),
+        Line::from("  click           select; double-click opens a folder"),
         Line::from("  right click     context menu"),
+        Line::from("  drag            pan the map when zoomed"),
         Line::from("  wheel           scroll the list; Ctrl+wheel zooms the map"),
         Line::from("  breadcrumb      click a segment to jump there"),
+        Line::from("  sidebar tabs    click Contents / Details / Disk"),
+        Line::from("  modals          click rows, buttons and hints"),
         Line::from("  Esc             cancel scan / clear filter / fit"),
         Line::from(""),
         Line::from(Span::styled(

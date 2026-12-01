@@ -93,6 +93,51 @@ impl ReviewState {
     }
 }
 
+/// One clickable region recorded while drawing. Regions are pushed in draw order, so the last
+/// (topmost) match wins: overlays and modals naturally cover the views underneath.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitAction {
+    /// A treemap tile (negative ids are aggregate tiles).
+    MapTile(NodeId),
+    /// A list row, by absolute index in the current directory.
+    ListRow(usize),
+    /// A breadcrumb segment.
+    Breadcrumb(NodeId),
+    /// A sidebar page tab (0 = Contents, 1 = Details, 2 = Disk).
+    SidebarTab(u8),
+    /// A row in the sidebar's Contents page.
+    SidebarRow(usize),
+    /// A row in the Review list.
+    ReviewRow(usize),
+    /// Review actions.
+    ReviewExclude,
+    ReviewTrash,
+    ReviewPermanent,
+    ReviewBack,
+    /// Confirmation modal actions.
+    ConfirmSubmit,
+    ConfirmCancel,
+    /// Dismiss the removal report / help overlay.
+    Dismiss,
+    /// Inside a modal but not on a control: consume the click so it cannot reach the view below.
+    Swallow,
+    /// A context-menu entry.
+    ContextItem(usize),
+}
+
+/// A clickable region: a rectangle plus what clicking it does.
+pub type HitRegion = (Rect, HitAction);
+
+/// State for drag-to-pan on the map.
+#[derive(Clone, Copy, Debug)]
+pub struct DragState {
+    pub start_x: u16,
+    pub start_y: u16,
+    pub pan_x: f64,
+    pub pan_y: f64,
+    pub moved: bool,
+}
+
 /// A right-click context menu anchored at a screen position.
 pub struct ContextMenu {
     pub x: u16,
@@ -274,8 +319,10 @@ pub struct App {
     pub removal_progress: Option<RemovalSnapshot>,
     pub removal_result: Option<RemovalReport>,
     pub context_menu: Option<ContextMenu>,
-    pub context_menu_rects: Vec<Rect>,
-    pub breadcrumb_rects: Vec<(Rect, NodeId)>,
+    /// Interactive regions recorded by the last draw, in draw order.
+    pub hit_regions: Vec<HitRegion>,
+    /// Drag state for panning a zoomed map.
+    pub drag: Option<DragState>,
     /// Width of the body area from the last draw, so keys can adapt to the layout.
     pub last_body_width: u16,
     title: Option<String>,
@@ -337,8 +384,8 @@ impl App {
             removal_progress: None,
             removal_result: None,
             context_menu: None,
-            context_menu_rects: Vec::new(),
-            breadcrumb_rects: Vec::new(),
+            hit_regions: Vec::new(),
+            drag: None,
             last_body_width: u16::MAX,
             title: None,
             pending_toast: None,
@@ -1571,53 +1618,27 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        if self.review.is_some() || self.confirm.is_some() || self.removal.is_some() {
-            return;
-        }
-        if self.context_menu.is_some() {
-            match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    let point = (mouse.column, mouse.row);
-                    if let Some(index) = self
-                        .context_menu_rects
-                        .iter()
-                        .position(|rect| contains(*rect, point))
-                    {
-                        self.activate_context_item(index);
-                    } else {
-                        self.context_menu = None;
-                        self.dirty = true;
-                    }
-                    return;
-                }
-                MouseEventKind::Down(MouseButton::Right) | MouseEventKind::Up(_) => {
-                    self.context_menu = None;
-                    self.dirty = true;
-                    return;
-                }
-                _ => {}
-            }
-        }
+        let point = (mouse.column, mouse.row);
         let ctrl = mouse
             .modifiers
             .contains(crossterm::event::KeyModifiers::CONTROL);
+
+        // A drag in progress owns the mouse until the button is released.
+        if let Some(drag) = self.drag
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            )
+        {
+            self.handle_drag(drag, mouse, point);
+            self.dirty = true;
+            return;
+        }
+
         match mouse.kind {
-            MouseEventKind::ScrollDown => {
-                if self.state.view == "map" && ctrl {
-                    self.zoom_map_out();
-                } else {
-                    self.move_selection(3);
-                }
-            }
-            MouseEventKind::ScrollUp => {
-                if self.state.view == "map" && ctrl {
-                    self.zoom_map_in();
-                } else {
-                    self.move_selection(-3);
-                }
-            }
+            MouseEventKind::ScrollDown => self.scroll_at(point, -1, ctrl),
+            MouseEventKind::ScrollUp => self.scroll_at(point, 1, ctrl),
             MouseEventKind::Moved => {
-                let point = (mouse.column, mouse.row);
                 if intersects(self.map_rect, point) && self.state.view == "map" {
                     let tile = self
                         .map_projection(self.last_map_rect)
@@ -1631,83 +1652,240 @@ impl App {
                     self.dirty = true;
                 }
             }
-            MouseEventKind::Down(MouseButton::Right) => {
-                let point = (mouse.column, mouse.row);
-                if contains(self.list_rect, point) && self.state.view == "list" {
-                    let row = mouse.row.saturating_sub(self.list_rect.y + 1) as usize;
-                    let index = self.items_offset + row;
-                    if (index as u64) < self.total_items {
-                        self.selected_index = index;
-                        self.refresh_view(self.last_list_height);
-                    }
-                    self.open_context_menu(mouse.column, mouse.row, Some(self.selection));
-                    return;
-                }
-                if let Some(tile) = self
-                    .map_projection(self.last_map_rect)
-                    .hit(mouse.column, mouse.row)
-                {
-                    self.open_context_menu(mouse.column, mouse.row, Some(tile.id));
-                    return;
-                }
-                self.open_context_menu(mouse.column, mouse.row, None);
-            }
+            MouseEventKind::Down(MouseButton::Right) => self.open_context_menu_at(point),
             MouseEventKind::Down(MouseButton::Left) => {
-                let point = (mouse.column, mouse.row);
-                if let Some(target) = self
-                    .breadcrumb_rects
-                    .iter()
-                    .find(|(rect, _)| contains(*rect, point))
-                    .map(|(_, id)| *id)
+                if self.state.view == "map"
+                    && self.map_zoom() > 1.0
+                    && intersects(self.map_rect, point)
                 {
-                    self.navigate_to(target);
-                    return;
-                }
-                if contains(self.list_rect, point)
-                    && self.list_rect.height > 0
-                    && self.state.view == "list"
-                {
-                    let row = mouse.row.saturating_sub(self.list_rect.y + 1) as usize;
-                    let index = self.items_offset + row;
-                    if (index as u64) < self.total_items {
-                        self.selected_index = index;
-                        self.refresh_view(self.last_list_height);
-                        let now = Instant::now();
-                        let node_id = self.selection;
-                        if let Some((when, last)) = self.last_click
-                            && last == node_id
-                            && now.duration_since(when) < Duration::from_millis(400)
-                        {
-                            self.enter();
-                        }
-                        self.last_click = Some((now, node_id));
-                    }
-                    return;
-                }
-                if let Some(tile) = self
-                    .map_projection(self.last_map_rect)
-                    .hit(mouse.column, mouse.row)
-                {
-                    self.select_map_tile(tile.id);
-                    let now = Instant::now();
-                    let double = self
-                        .last_click
-                        .map(|(when, last)| {
-                            last == tile.id && now.duration_since(when) < Duration::from_millis(400)
-                        })
-                        .unwrap_or(false);
-                    self.last_click = Some((now, tile.id));
-                    if double && tile.id >= 0 {
-                        self.enter();
-                    } else if !double && tile.id >= 0 && tile.aggregate {
-                        self.message = "Aggregate tile — enter the folder or filter to mark items."
-                            .to_string();
-                    }
+                    // While zoomed, a press may become a pan. The click is delivered on release
+                    // only if the pointer never moved.
+                    self.drag = Some(DragState {
+                        start_x: mouse.column,
+                        start_y: mouse.row,
+                        pan_x: self.map_pan.0,
+                        pan_y: self.map_pan.1,
+                        moved: false,
+                    });
+                } else {
+                    self.click_at(point);
                 }
             }
             _ => {}
         }
         self.dirty = true;
+    }
+
+    /// Topmost interactive region under a point.
+    pub fn hit_at(&self, point: (u16, u16)) -> Option<HitAction> {
+        self.hit_regions
+            .iter()
+            .rev()
+            .find(|(rect, _)| contains(*rect, point))
+            .map(|(_, action)| *action)
+    }
+
+    fn handle_drag(&mut self, drag: DragState, mouse: MouseEvent, point: (u16, u16)) {
+        if !matches!(mouse.kind, MouseEventKind::Up(_)) {
+            let dx = mouse.column as f64 - drag.start_x as f64;
+            let dy = mouse.row as f64 - drag.start_y as f64;
+            if dx.abs() >= 1.0 || dy.abs() >= 1.0 {
+                if !drag.moved {
+                    self.drag = Some(DragState {
+                        moved: true,
+                        ..drag
+                    });
+                }
+                let mut projection = self.map_projection(self.last_map_rect);
+                projection.pan_x = drag.pan_x + dx;
+                projection.pan_y = drag.pan_y + dy;
+                projection.clamp_pan();
+                self.map_pan = (projection.pan_x, projection.pan_y);
+            }
+            return;
+        }
+        self.drag = None;
+        // A press-release without movement is an ordinary click.
+        if !drag.moved {
+            self.click_at(point);
+        }
+    }
+
+    /// Dispatch a left click to the topmost region under the pointer.
+    pub fn click_at(&mut self, point: (u16, u16)) {
+        let Some(action) = self.hit_at(point) else {
+            // Empty space: close a transient overlay or help, like Esc.
+            if self.context_menu.take().is_some() {
+                self.dirty = true;
+            } else if self.removal_result.take().is_some() || self.show_help {
+                self.show_help = false;
+                self.dirty = true;
+            }
+            return;
+        };
+        match action {
+            HitAction::MapTile(id) => self.click_map_tile(id),
+            HitAction::ListRow(index) | HitAction::SidebarRow(index) => self.click_list_row(index),
+            HitAction::Breadcrumb(id) => self.navigate_to(id),
+            HitAction::SidebarTab(page) => self.sidebar_page = page,
+            HitAction::ReviewRow(index) => {
+                if let Some(review) = self.review.as_mut() {
+                    review.focus = index.min(review.items.len().saturating_sub(1));
+                }
+            }
+            HitAction::ReviewExclude => self.review_exclude_click(),
+            HitAction::ReviewTrash => self.review_confirm_click(false),
+            HitAction::ReviewPermanent => self.review_confirm_click(true),
+            HitAction::ReviewBack => {
+                self.review = None;
+                self.message = "Review closed; marks kept.".to_string();
+            }
+            HitAction::ConfirmSubmit => self.confirm_submit(),
+            HitAction::ConfirmCancel => self.confirm = None,
+            HitAction::Dismiss => {
+                self.removal_result = None;
+                self.show_help = false;
+            }
+            HitAction::Swallow => {}
+            HitAction::ContextItem(index) => self.activate_context_item(index),
+        }
+        self.dirty = true;
+    }
+
+    fn click_list_row(&mut self, index: usize) {
+        if (index as u64) >= self.total_items {
+            return;
+        }
+        self.selected_index = index;
+        self.refresh_view(self.last_list_height);
+        let node_id = self.selection;
+        let is_dir = self
+            .selected_node()
+            .map(|node| node.kind.is_dir())
+            .unwrap_or(false);
+        // A second click on the same row within the double-click window opens a folder.
+        let now = Instant::now();
+        let double = self
+            .last_click
+            .map(|(when, last)| {
+                last == node_id && now.duration_since(when) < Duration::from_millis(400)
+            })
+            .unwrap_or(false);
+        self.last_click = Some((now, node_id));
+        if double && is_dir {
+            self.enter();
+        }
+    }
+
+    fn click_map_tile(&mut self, id: NodeId) {
+        if id < 0 {
+            self.message = "Aggregate tile — enter the folder or filter to mark items.".to_string();
+            return;
+        }
+        self.select_map_tile(id);
+        let is_dir = self
+            .map_nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.kind.is_dir())
+            .unwrap_or(false);
+        let now = Instant::now();
+        let double = self
+            .last_click
+            .map(|(when, last)| last == id && now.duration_since(when) < Duration::from_millis(400))
+            .unwrap_or(false);
+        self.last_click = Some((now, id));
+        if double && is_dir {
+            self.enter();
+        }
+    }
+
+    /// Wheel routing: zoom the map with Ctrl, scroll the list otherwise.
+    fn scroll_at(&mut self, point: (u16, u16), direction: i32, ctrl: bool) {
+        if intersects(self.map_rect, point) && self.state.view == "map" {
+            if ctrl {
+                if direction > 0 {
+                    self.zoom_map_out();
+                } else {
+                    self.zoom_map_in();
+                }
+            }
+            // A plain wheel over the map does nothing: the map is not scrollable.
+            return;
+        }
+        self.move_selection(-3 * direction as i64);
+    }
+
+    fn review_exclude_click(&mut self) {
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        review.exclude_focused();
+        if review.items.is_empty() {
+            self.message = "Nothing to remove.".to_string();
+        }
+    }
+
+    /// Confirm from the Review modal: Trash immediately, or arm the typed DELETE step.
+    fn review_confirm_click(&mut self, permanent: bool) {
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        if review.items.is_empty() {
+            self.review = None;
+            self.message = "Nothing to remove.".to_string();
+            return;
+        }
+        review.mode = if permanent {
+            RemovalMode::Permanent
+        } else {
+            RemovalMode::Trash
+        };
+        if permanent {
+            review.confirm_input = Some(InputState::new(""));
+        } else {
+            self.start_removal(RemovalMode::Trash);
+        }
+    }
+
+    fn confirm_submit(&mut self) {
+        let Some(confirm) = self.confirm.as_ref() else {
+            return;
+        };
+        let kind = confirm.kind;
+        if confirm.input.text != kind.word() {
+            if let Some(confirm) = self.confirm.as_mut() {
+                confirm.message = format!("Type {} exactly to confirm.", kind.word());
+            }
+            return;
+        }
+        self.confirm = None;
+        match kind {
+            ConfirmKind::EmptyTrash { .. } => match remove::empty_trash() {
+                Ok(()) => {
+                    self.message = "Trash emptied.".to_string();
+                    self.disk = platform::disk_space(&self.root_path()).ok();
+                }
+                Err(error) => {
+                    self.message = format!("Could not empty the Trash: {error}");
+                }
+            },
+            ConfirmKind::QuitWithMarks { .. } => {
+                self.should_quit = true;
+            }
+        }
+    }
+
+    /// Right-click: act on whatever is under the pointer.
+    fn open_context_menu_at(&mut self, point: (u16, u16)) {
+        match self.hit_at(point) {
+            Some(HitAction::ListRow(index)) | Some(HitAction::SidebarRow(index)) => {
+                self.click_list_row(index);
+                self.open_context_menu(point.0, point.1, Some(self.selection));
+            }
+            Some(HitAction::MapTile(id)) => self.open_context_menu(point.0, point.1, Some(id)),
+            _ => self.open_context_menu(point.0, point.1, None),
+        }
     }
 
     fn handle_path_input(&mut self, key: KeyEvent) {

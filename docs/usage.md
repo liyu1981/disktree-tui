@@ -86,13 +86,22 @@ Useful flags:
 
 ### Mouse
 
+Everything that is drawn as a control is clickable. Each frame rebuilds a list of hit regions in
+paint order, so whatever is on top (a modal, the context menu, the sidebar overlay) receives the
+click and nothing leaks through to the view underneath.
+
 | Gesture | Action |
 |---|---|
-| Left click | Select; click the selected folder again, or double-click, to open it |
+| Left click | Select a list row, map tile, or sidebar contents row |
+| Double click | Open a folder (list row or map tile) |
 | Right click | Context menu: open, mark/unmark, review, copy path, parent |
-| Wheel | Scroll the list; `Ctrl`+wheel zooms the map |
-| Drag | Pan the map while zoomed |
+| Wheel | Scroll the list; `Ctrl`+wheel zooms the map (a plain wheel over the map does nothing) |
+| Drag | Pan the map while zoomed; a press that does not move is still a click |
 | Breadcrumb segment | Jump to that ancestor |
+| Sidebar tabs | Switch Contents / Details / Disk |
+| Review rows / buttons | Focus an item, `x` exclude, `Enter` Trash, `D` permanent, `Esc` back |
+| Confirm buttons | Submit the typed word, or cancel |
+| Removal report / Help | Click anywhere in the panel to dismiss |
 
 Mouse capture is on by default. Shift+drag still selects text in most terminals; `--no-mouse`
 disables capture entirely and leaves the app fully usable.

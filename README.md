@@ -56,10 +56,11 @@ Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 | `D` (in Review) | Permanent deletion (type `DELETE`) |
 | `E` | Empty the Trash (type `EMPTY`) |
 | `y` | Copy the selected path (OSC 52) |
-| `Mouse`: click / double-click | Select / open |
+| `Mouse`: click / double-click | Select a row or tile / open a folder |
 | `Mouse`: right click | Context menu (open, mark, review, copy, parent) |
 | `Mouse`: wheel, Ctrl+wheel | Scroll the list / zoom the map |
-| `Mouse`: breadcrumb | Jump to that ancestor |
+| `Mouse`: drag | Pan the map when zoomed |
+| `Mouse`: breadcrumb, sidebar tabs, modal buttons | All clickable |
 | `Esc` | Cancel scan / clear filter / fit map |
 
 ## Safety model
