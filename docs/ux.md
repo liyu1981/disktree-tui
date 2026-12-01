@@ -1,7 +1,7 @@
 # UX specification — disktree-tui
 
 **Status:** draft  
-**Related:** [`../PLAN.md`](../PLAN.md), [`architecture.md`](architecture.md), [`research.md`](research.md)
+**Related:** [`PLAN.md`](PLAN.md), [`architecture.md`](architecture.md), [`research.md`](research.md)
 
 This document defines the terminal interface: layout, visual language, navigation, keymap, mouse
 behavior, and the removal flows. It is intentionally concrete so implementation and tests can be

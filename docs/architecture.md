@@ -1,7 +1,7 @@
 # Architecture and algorithms — disktree-tui
 
 **Status:** draft  
-**Related:** [`../PLAN.md`](../PLAN.md), [`ux.md`](ux.md), [`research.md`](research.md)
+**Related:** [`PLAN.md`](PLAN.md), [`ux.md`](ux.md), [`research.md`](research.md)
 
 This document is the technical contract: crate layout, data model, index schema, scanner algorithm,
 treemap algorithm, removal safety, threading, and error handling. It should be specific enough to
@@ -22,10 +22,11 @@ disktree-tui/
 ├── README.md
 ├── LICENSE
 ├── NOTICE
-├── PLAN.md
 ├── docs/
+│   ├── PLAN.md
 │   ├── architecture.md
 │   ├── ux.md
+│   ├── phases.md
 │   └── research.md
 ├── src/
 │   ├── main.rs              # CLI parse, terminal setup, event loop

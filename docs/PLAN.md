@@ -327,7 +327,7 @@ implementation guided by documented behavior and tests.
 - **Mouse**: click selects, double-click/click-again enters, right-click opens a context menu, wheel
   scrolls the list, Ctrl+wheel zooms the map, drag pans when zoomed.
 
-Full keymap, wireframes, visual rules, and flows are in [`docs/ux.md`](docs/ux.md).
+Full keymap, wireframes, visual rules, and flows are in [`ux.md`](ux.md).
 
 ---
 
@@ -377,7 +377,7 @@ Full keymap, wireframes, visual rules, and flows are in [`docs/ux.md`](docs/ux.m
 | `platform` | Linux/macOS metadata, `statvfs`, Trash/empty behavior, cloud-only detection. |
 
 Full data model, schema, scanner algorithm, treemap algorithm, and removal safety design are in
-[`docs/architecture.md`](docs/architecture.md).
+[`architecture.md`](architecture.md).
 
 ---
 
@@ -625,9 +625,10 @@ expand.
 - unicode-width 0.2 — <https://docs.rs/unicode-width/>
 - Freedesktop Trash specification — <https://specifications.freedesktop.org/trash-spec/latest/>
 
-Detailed research notes: [`docs/research.md`](docs/research.md)  
-UX specification: [`docs/ux.md`](docs/ux.md)  
-Architecture and algorithms: [`docs/architecture.md`](docs/architecture.md)
+Detailed research notes: [`research.md`](research.md)  
+Phased execution breakdown: [`phases.md`](phases.md)  
+UX specification: [`ux.md`](ux.md)  
+Architecture and algorithms: [`architecture.md`](architecture.md)
 
 ---
 

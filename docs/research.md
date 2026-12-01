@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-01  
 **Purpose:** understand the reference app, the terminal constraints, and the prior art before choosing
-an architecture. This document is background; the actionable plan is in [`../PLAN.md`](../PLAN.md).
+an architecture. This document is background; the actionable plan is in [`PLAN.md`](PLAN.md).
 
 ---
 
