@@ -356,7 +356,11 @@ pub struct App {
 impl App {
     fn blank(options: Options) -> Self {
         let state_file = options.state.clone().unwrap_or_else(state_path);
-        let state = PersistentState::load(&state_file);
+        let mut state = PersistentState::load(&state_file);
+        // An explicit `--hidden` / `--no-hidden` wins over the saved preference.
+        if let Some(hidden) = options.hidden {
+            state.hidden = hidden;
+        }
         let theme = theme_for(&options, &state);
         Self {
             options,
@@ -921,7 +925,7 @@ impl App {
                 self.selected_index = 0;
                 self.refresh_view(self.last_list_height);
                 self.message = format!(
-                    "Hidden files: {}",
+                    "Dot-prefixed entries: {}",
                     if self.state.hidden { "shown" } else { "hidden" }
                 );
             }

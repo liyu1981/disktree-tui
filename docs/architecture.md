@@ -912,7 +912,7 @@ delete_tree(parent_fd, name, expected_dev):
   "version": 2,
   "last_path": "/home/yli/projects",
   "metric": "disk",
-  "hidden": false,
+  "hidden": true,
   "depth": 2,
   "sort": "metric",
   "reverse": false,
@@ -971,8 +971,8 @@ Arguments:
 Options:
   -m, --metric <disk|apparent|files>   Initial metric
   -d, --depth <1|2|3>                  Initial map depth
-      --hidden                         Show hidden files
-      --no-hidden                      Hide hidden files (default)
+      --hidden                         Show dot-prefixed entries (default)
+      --no-hidden                      Hide dot-prefixed entries
   -t, --threads <N>                    Scanner reader threads (0 = auto)
       --theme <name>                   Theme (default: disktree)
       --no-color                       Disable color (also NO_COLOR)

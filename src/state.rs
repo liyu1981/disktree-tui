@@ -58,10 +58,12 @@ pub struct PersistentState {
 impl Default for PersistentState {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             last_path: None,
             metric: Metric::Disk,
-            hidden: false,
+            // Dot-prefixed entries hold a lot of real data (.git, .cache, .zig-cache); hiding
+            // them by default made directory totals look wrong.
+            hidden: true,
             depth: 2,
             sort: Sort::Metric,
             reverse: false,
@@ -142,7 +144,12 @@ impl PersistentState {
                 // tall rectangle.
                 if state.version < 2 {
                     state.cell_aspect = 2.0;
-                    state.version = 2;
+                }
+                // v3 shows dot-prefixed entries by default: they were always part of the scan, but
+                // hiding them made a directory's total larger than the sum of what it showed.
+                if state.version < 3 {
+                    state.hidden = true;
+                    state.version = 3;
                 }
                 state
             }
@@ -222,13 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn v1_state_gets_the_new_cell_aspect() {
+    fn old_states_get_the_new_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         std::fs::write(&path, br#"{"version":1,"cell_aspect":1.0}"#).unwrap();
         let loaded = PersistentState::load(&path);
-        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.version, 3);
         assert_eq!(loaded.cell_aspect, 2.0);
+        // Dot-prefixed entries were hidden by default up to v2, making totals look wrong.
+        assert!(loaded.hidden);
     }
 
     #[test]

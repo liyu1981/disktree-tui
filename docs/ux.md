@@ -382,7 +382,7 @@ Keys are case-sensitive where noted. Vim-style alternatives are shown in parenth
 | `p`, `Ctrl+L` | Edit the scan path. |
 | `Tab` / `Shift+Tab` | Cycle focus. |
 | `m` | Cycle metric: Disk size → Apparent → Files. |
-| `H` | Toggle hidden files (dot-prefixed direct children). |
+| `H` | Toggle dot-prefixed entries (shown by default; they hold real data). |
 | `1` / `2` / `3` | Map depth 1/2/3. |
 | `s` / `S` | Cycle sort / reverse sort. |
 | `/` | Filter names (live, across all direct children). |

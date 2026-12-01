@@ -182,43 +182,18 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
             Style::default().fg(theme.text),
         ),
     ]);
-    let disk = app
-        .disk
-        .map(|disk| {
-            format!(
-                "disk {} / {} free",
-                format_bytes(disk.available),
-                format_bytes(disk.total)
-            )
-        })
-        .unwrap_or_else(|| "disk ?".to_string());
-    let meta = Line::from(vec![
-        Span::styled(
-            format!(
-                " {} · {} files ",
-                format_bytes(total_size),
-                format_count(total_files)
-            ),
-            Style::default().fg(theme.muted),
-        ),
-        Span::styled(format!("· {} ", disk), Style::default().fg(theme.muted)),
-        Span::styled(
-            format!("· depth {} ", app.state.depth),
-            Style::default().fg(theme.muted),
-        ),
-    ]);
     let block = Block::default()
         .borders(Borders::BOTTOM)
         .border_style(Style::default().fg(theme.line));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(vec![title, Line::from(""), meta]), inner);
+    frame.render_widget(Paragraph::new(title), inner);
     if inner.height < 2 {
         return;
     }
-    // Header controls live on the right: metric tabs on the title row, the filter field on the
-    // breadcrumb row. Both are clickable.
-    let tabs_w = draw_metric_tabs(
+    // Header controls live on the right: metric tabs on the title row; the filter field on the
+    // breadcrumb row, with the scanned totals tucked in just before it. All are clickable.
+    draw_metric_tabs(
         frame,
         Rect {
             x: inner.x,
@@ -238,8 +213,79 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
         },
         app,
     );
-    let _ = tabs_w;
-    draw_breadcrumbs(frame, inner, app, filter_w);
+    let meta_w = draw_header_meta(
+        frame,
+        Rect {
+            x: inner.x,
+            y: inner.y + 1,
+            width: inner.width,
+            height: 1,
+        },
+        filter_w,
+        total_size,
+        total_files,
+        app,
+    );
+    draw_breadcrumbs(frame, inner, app, filter_w + meta_w + 3);
+}
+
+/// Scanned totals, depth, and the hidden-entry warning, right-aligned before the filter field.
+fn draw_header_meta(
+    frame: &mut Frame,
+    row: Rect,
+    filter_w: u16,
+    total_size: u64,
+    total_files: u64,
+    app: &App,
+) -> u16 {
+    let theme = app.theme;
+    if row.width < 90 {
+        return 0;
+    }
+    let meta = format!(
+        " {} · {} files · depth {} ",
+        format_bytes(total_size),
+        format_count(total_files),
+        app.state.depth
+    );
+    let available = row.width.saturating_sub(filter_w).saturating_sub(18) as usize;
+    if available < 12 {
+        return 0;
+    }
+    let meta_text = truncate(&meta, available.min(meta.width()));
+    let meta_w = meta_text.width();
+    // Only carry the warning when it fits next to the totals.
+    let warn = "· hidden off ";
+    let warn_text = if app.state.hidden || available < meta_w + warn.width() + 1 {
+        String::new()
+    } else {
+        warn.to_string()
+    };
+    let warn_w = warn_text.width();
+    let width = (meta_w + warn_w) as u16;
+    let x = row
+        .right()
+        .saturating_sub(filter_w)
+        .saturating_sub(width)
+        .saturating_sub(2);
+    let buf = frame.buffer_mut();
+    buf.set_stringn(
+        x,
+        row.y,
+        &meta_text,
+        meta_w,
+        Style::default().fg(theme.muted),
+    );
+    if !warn_text.is_empty() {
+        buf.set_stringn(
+            x + meta_w as u16,
+            row.y,
+            &warn_text,
+            warn_w,
+            Style::default().fg(theme.amber),
+        );
+    }
+    width
 }
 
 /// Right-aligned metric tabs. The active metric is a filled chip; the rest are clickable.

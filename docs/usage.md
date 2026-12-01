@@ -27,7 +27,7 @@ Useful flags:
 |---|---|
 | `--metric disk\|apparent\|files` | Initial metric |
 | `--depth 1..3` | Initial map depth |
-| `--hidden` / `--no-hidden` | Show or hide dot-prefixed entries |
+| `--hidden` / `--no-hidden` | Show (default) or hide dot-prefixed entries |
 | `-t, --threads N` | Scanner reader threads (0 = automatic) |
 | `--theme disktree\|ansi\|light\|mono` | Color theme |
 | `--no-color`, `--ascii`, `--no-mouse` | Terminal fallbacks |
@@ -48,7 +48,7 @@ Useful flags:
 | `r` / `Ctrl+R` | Rescan the current root |
 | `p` / `Ctrl+L` | Edit the scan path |
 | `m` | Cycle metric: disk → apparent → files |
-| `H` | Toggle hidden files |
+| `H` | Toggle dot-prefixed entries (shown by default; the header flags `hidden off` when they are excluded) |
 | `1` / `2` / `3` | Map depth |
 | `s` / `S` | Cycle sort / reverse it |
 | `/` | Filter direct children — the box in the header; typing filters live, `Enter` applies, `Esc` clears |

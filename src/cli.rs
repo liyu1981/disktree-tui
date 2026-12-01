@@ -22,11 +22,11 @@ pub struct Cli {
     #[arg(short, long)]
     pub depth: Option<u8>,
 
-    /// Show hidden files
+    /// Show dot-prefixed entries (default; they hold most of the data)
     #[arg(long)]
     pub hidden: bool,
 
-    /// Hide hidden files (default)
+    /// Hide dot-prefixed entries
     #[arg(long, conflicts_with = "hidden")]
     pub no_hidden: bool,
 
@@ -68,7 +68,8 @@ pub struct Options {
     pub path: Option<PathBuf>,
     pub metric: Metric,
     pub depth: u8,
-    pub hidden: bool,
+    /// `Some(true)` shows dot-prefixed entries, `Some(false)` hides them, `None` keeps the state.
+    pub hidden: Option<bool>,
     pub threads: usize,
     pub theme: String,
     pub no_color: bool,
@@ -90,7 +91,13 @@ impl Options {
             path: cli.path,
             metric,
             depth: cli.depth.unwrap_or(2).clamp(1, 3),
-            hidden: cli.hidden && !cli.no_hidden,
+            hidden: if cli.no_hidden {
+                Some(false)
+            } else if cli.hidden {
+                Some(true)
+            } else {
+                None
+            },
             threads: cli.threads,
             theme: cli.theme.unwrap_or_else(|| "disktree".to_string()),
             no_color: cli.no_color,
@@ -109,7 +116,7 @@ impl Default for Options {
             path: None,
             metric: Metric::Disk,
             depth: 2,
-            hidden: false,
+            hidden: None,
             threads: 0,
             theme: "disktree".to_string(),
             no_color: false,

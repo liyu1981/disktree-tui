@@ -57,7 +57,7 @@ The script refuses to overwrite a directory it did not create.
 | `m` | Cycle metric (disk / apparent / files) |
 | `s` / `S` | Sort / reverse |
 | `c` | Color mode: size / kind (code, caches, builds, ...) |
-| `H` | Toggle hidden files |
+| `H` | Toggle dot-prefixed entries (shown by default) |
 | `1` / `2` / `3` | Map depth |
 | `+` / `-` / `0` | Zoom in / out / fit |
 | `Shift+arrows` | Pan the map when zoomed |
