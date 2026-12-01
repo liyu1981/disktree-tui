@@ -1,21 +1,32 @@
 use std::io::stdout;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use clap::Parser;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::execute;
 use disktree_tui::app::App;
+use disktree_tui::cli::{Cli, Options};
+use disktree_tui::scan::{self, ScanOptions, ScanProgress, scan_summary};
 use disktree_tui::ui;
 
 fn main() -> Result<()> {
+    let options = Options::from_cli(Cli::parse());
+    if options.scan_only {
+        return run_scan_only(&options);
+    }
+
     let term = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term))?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&term))?;
 
     let mut terminal = ratatui::try_init()?;
-    execute!(stdout(), EnableMouseCapture)?;
+    if options.mouse {
+        execute!(stdout(), EnableMouseCapture)?;
+    }
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -44,5 +55,23 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App, term: &AtomicBool
             app.on_key(key);
         }
     }
+    Ok(())
+}
+
+fn run_scan_only(options: &Options) -> Result<()> {
+    let path = options
+        .path
+        .clone()
+        .or_else(|| std::env::var_os("DISKTREE_ROOT").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .context("no scan path and $HOME is not set")?;
+    let threads = if options.threads == 0 {
+        ScanOptions::default().threads
+    } else {
+        options.threads
+    };
+    let progress = Arc::new(ScanProgress::new());
+    let result = scan::scan(&path, ScanOptions { threads }, Arc::clone(&progress))?;
+    print!("{}", scan_summary(&result));
     Ok(())
 }
