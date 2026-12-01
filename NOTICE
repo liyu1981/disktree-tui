@@ -1,0 +1,22 @@
+# Third-party notices
+
+`disktree-tui` is inspired by, and in its product behavior follows,
+[huacnlee/disktree](https://github.com/huacnlee/disktree), which is MIT licensed:
+
+    MIT License
+    Copyright (c) 2026 Jason Lee
+
+The original idea comes from [tobi/disktree](https://github.com/tobi/disktree),
+also MIT licensed:
+
+    MIT License
+    Copyright (c) 2026 Tobi Lütke
+
+This project is an independent terminal implementation. It does not include
+source code from those projects; behavior and file-format semantics were
+studied for compatibility. If any code is later ported, retain the original
+copyright notice here.
+
+Terminal rendering prior art consulted for design ideas includes diskbloom,
+diskonaut, darya, dua-cli, ncdu, gdu, lintree, and dusk. Their licenses remain
+with their respective authors.
