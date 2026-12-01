@@ -1,8 +1,11 @@
 pub mod app;
 pub mod cli;
 pub mod index;
+pub mod map;
+pub mod marks;
 pub mod model;
 pub mod platform;
+pub mod remove;
 pub mod scan;
 pub mod state;
 pub mod theme;

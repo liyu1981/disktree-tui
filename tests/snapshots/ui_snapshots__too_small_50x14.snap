@@ -1,0 +1,18 @@
+---
+source: tests/ui_snapshots.rs
+expression: "render(&mut app, 50, 14)"
+---
+"disktree-tui needs at least 60×18.                "
+"Current: 50×14.                                   "
+"Resize the terminal or press q to quit.           "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "
+"                                                  "

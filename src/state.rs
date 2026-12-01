@@ -21,6 +21,9 @@ pub struct PersistentState {
     pub view: String,
     pub sidebar_width: u16,
     pub mouse: bool,
+    pub sidebar_hidden: bool,
+    pub cell_aspect: f64,
+    pub legend: bool,
 }
 
 impl Default for PersistentState {
@@ -38,6 +41,9 @@ impl Default for PersistentState {
             view: "map".to_string(),
             sidebar_width: 36,
             mouse: true,
+            sidebar_hidden: false,
+            cell_aspect: 1.0,
+            legend: true,
         }
     }
 }

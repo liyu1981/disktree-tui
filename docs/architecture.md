@@ -606,13 +606,26 @@ Rendering order:
    children so children overwrite.
 2. **Border grid:** a `Vec<BorderCell>` of size `area.width * area.height`, storing which edges are
    present (`N`, `S`, `E`, `W`) and the color. For each tile, set the four edges on the grid.
-3. **Resolve glyphs:** for each cell, map the edge set to a box-drawing character:
-   - `N|S` → `│`; `E|W` → `─`; `N|E` → `└`; `N|W` → `┘`; `S|E` → `┌`; `S|W` → `┐`;
-   - `N|S|E` → `├`; `N|S|W` → `┤`; `E|W|S` → `┬`; `E|W|N` → `┴`; all four → `┼`;
-   - single edge → a half-line glyph or the closest; empty → no border.
-4. **Text:** draw labels after borders, inside the tile’s inner rect (inset by 1 where borders
-   exist). Clip with `unicode-width`. Never overwrite a border cell with text.
-5. **Selection:** draw the selected tile’s border last in accent, so it wins over shared edges.
+3. **Resolve glyphs:** for each cell, map the edge set (bit 1 = north, 2 = south, 4 = east,
+   8 = west) to a box-drawing character from a fixed 16-entry lookup table:
+   - north/south edges are parts of *horizontal* lines (`N`, `S`, `N|S` → `─`);
+   - east/west edges are parts of *vertical* lines (`E`, `W`, `E|W` → `│`);
+   - corners: `N|W` → `┌`, `N|E` → `┐`, `S|W` → `└`, `S|E` → `┘`;
+   - junctions: `N|S|W` → `├`, `N|S|E` → `┤`, `N|E|W` → `┬`, `S|E|W` → `┴`, all four → `┼`;
+   - single edges reuse the straight glyph of their axis; empty → no border.
+
+   Implementation note: the mapping lives in a table, not a `match`. In Rust, an arm written as
+   `N | S` is an *or-pattern of two bindings*, not a bitwise expression — it matches every value and
+   silently swallows the later arms. Use numeric literals or a table.
+4. **Nesting:** a tile that has children reserves one row for its label band and insets its children
+   by one column so their frames never sit on the parent's frame. Tiles shorter than three rows
+   cannot hold a label inside a frame, so they are drawn as filled cells with a direct label.
+5. **Degenerate cases:** a directory with a single child is drawn without a frame so its label
+   occupies the whole tile instead of being squeezed between two borders.
+6. **Text:** draw labels after every border, parent-first, inside the tile's inner rect (inset by 1
+   where a frame exists). Clip with `unicode-width`. Never overwrite a border cell with text.
+7. **Selection:** draw the selected tile's border last in accent, so it wins over shared edges.
+   Selection is also marked by bold labels, so it never depends on color alone.
 
 ASCII mode replaces the glyph table with `+ - |`.
 

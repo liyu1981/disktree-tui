@@ -1,15 +1,14 @@
-use std::collections::HashSet;
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::model::{Metric, Node, NodeKind, format_bytes, format_count, format_metric};
+use crate::remove::RemovalMode;
 use crate::theme::Theme;
 use crate::treemap;
 
@@ -36,6 +35,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_body(frame, rows[1], app);
     draw_status(frame, rows[2], app);
 
+    if let Some(review) = &app.review {
+        draw_review(frame, area, &theme, review);
+    }
+    if let Some(confirm) = &app.confirm {
+        draw_confirm(frame, area, &theme, confirm);
+    }
+    if let Some(removal) = &app.removal_progress
+        && app.removal.is_some()
+    {
+        draw_removal(frame, area, &theme, removal);
+    }
+    if let Some(report) = &app.removal_result {
+        draw_removal_report(frame, area, &theme, report);
+    }
     if app.show_help {
         draw_help(frame, area, &theme);
     }
@@ -45,7 +58,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn draw_body(frame: &mut Frame, area: Rect, app: &mut App) {
-    let wide = area.width >= 104;
+    let wide = area.width >= 104 && !app.state.sidebar_hidden;
     if wide {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -159,13 +172,43 @@ fn breadcrumb(app: &App, width: usize) -> String {
 
 fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
-    let title = format!(" MAP · {} ", current_label(app));
+    let show_legend = app.state.metric != Metric::Files && area.height >= 12;
+    let title = format!(
+        " MAP · {}{} ",
+        current_label(app),
+        app.filter
+            .as_ref()
+            .map(|filter| format!(" · /{filter}/"))
+            .unwrap_or_default()
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.line))
         .title(Span::styled(title, Style::default().fg(theme.muted)));
-    let inner = block.inner(area);
+    let block_inner = block.inner(area);
     frame.render_widget(block, area);
+    app.map_rect = area;
+
+    // The legend lives on its own row at the bottom of the panel so it never fights the tiles.
+    let (inner, legend_rect) = if show_legend {
+        (
+            Rect {
+                x: block_inner.x,
+                y: block_inner.y,
+                width: block_inner.width,
+                height: block_inner.height.saturating_sub(1),
+            },
+            Some(Rect {
+                x: block_inner.x,
+                y: block_inner.bottom().saturating_sub(1),
+                width: block_inner.width,
+                height: 1,
+            }),
+        )
+    } else {
+        (block_inner, None)
+    };
+    app.last_map_rect = inner;
     app.tile_hits.clear();
     if inner.width < 4 || inner.height < 2 {
         return;
@@ -173,7 +216,7 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     if app.map_nodes.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "No data to map.",
+                "This folder is empty.",
                 Style::default().fg(theme.muted),
             )),
             inner,
@@ -181,125 +224,254 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
-    let tiles = treemap::layout(
-        inner,
-        &app.map_nodes,
-        app.current,
-        app.state.depth,
-        app.state.metric,
-        app.cell_aspect(),
-    );
-    let buf = frame.buffer_mut();
-    let mut parents: HashSet<i64> = HashSet::new();
-    for tile in &tiles {
-        if let Some(parent) = app.map_nodes[tile.index].parent {
-            parents.insert(parent);
-        }
-    }
-    for tile in &tiles {
-        let node = &app.map_nodes[tile.index];
-        let base = tile_fill(&theme, app, node);
-        buf.set_style(tile.rect, Style::default().bg(base));
-    }
-    for tile in &tiles {
-        let node = &app.map_nodes[tile.index];
-        let selected = app.selection == tile.id && tile.id >= 0;
-        let border = if selected {
-            theme.accent
-        } else if node.aggregate {
-            theme.muted
-        } else {
-            theme.line
+    let tiles = app.map_projection(inner).tiles.clone();
+    if !tiles.is_empty() {
+        // Only the outermost row of tiles draws frames. Deeper tiles are labelled inside their
+        // parent's frame, which avoids stacking box borders inside each other.
+        // Only tiles without children draw a frame; a parent's frame would otherwise sit one row
+        // above its children and read as a stray line.
+        let mut grid = treemap::BorderGrid::new(inner);
+        let single = tiles.len() == 1;
+        let has_children = |tile: &treemap::Tile| {
+            tiles.iter().any(|other| {
+                other.depth > tile.depth
+                    && other.rect.x >= tile.rect.x
+                    && other.rect.y >= tile.rect.y
+                    && other.rect.y < tile.rect.y + tile.rect.height
+            })
         };
-        let mut block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border));
-        if parents.contains(&tile.id) && tile.rect.width >= 4 {
-            let label = format!(
-                " {} ",
-                truncate(&node.name, tile.rect.width.saturating_sub(4) as usize)
-            );
-            block = block.title(Span::styled(label, Style::default().fg(theme.text)));
+        for tile in &tiles {
+            let clip = clip_rect(tile.rect, inner);
+            // A 2-row tile only fits a frame; it cannot hold a label, so leave it unframed and
+            // let the label sit directly in the cell.
+            if !single && clip.width >= 2 && clip.height >= 3 {
+                grid.outline(clip);
+            }
         }
-        block.render(tile.rect, buf);
-        app.tile_hits.push((tile.rect, tile.id));
-    }
-    for tile in &tiles {
-        if parents.contains(&tile.id) {
-            continue;
-        }
-        if tile.rect.width < 4 || tile.rect.height < 2 {
-            continue;
-        }
-        let node = &app.map_nodes[tile.index];
-        let inner = Rect {
-            x: tile.rect.x + 1,
-            y: tile.rect.y + 1,
-            width: tile.rect.width.saturating_sub(2),
-            height: tile.rect.height.saturating_sub(2),
-        };
-        let bg = tile_fill(&theme, app, node);
-        let fg = Theme::text_on(bg);
-        let name = if node.aggregate {
-            format!("▒ {} more", node.name)
-        } else {
-            node.name.clone()
-        };
-        let name = truncate(&name, inner.width as usize);
-        buf.set_stringn(
-            inner.x,
-            inner.y,
-            &name,
-            inner.width as usize,
-            Style::default().fg(fg).add_modifier(Modifier::BOLD),
-        );
-        if inner.height >= 2 && inner.width >= 6 {
-            let value = if node.aggregate {
-                format_bytes(node.size)
-            } else {
-                match app.state.metric {
-                    Metric::Files => format!("{} files", format_count(node.files)),
-                    _ => format_bytes(node.metric_value(app.state.metric)),
+        // Fills first, deepest last so children win over their parent's color.
+        let rows = inner.height as usize;
+        let mut fills = vec![vec![Fill::Background; inner.width as usize]; rows];
+        for tile in &tiles {
+            let clip = clip_rect(tile.rect, inner);
+            let Some(node) = app.map_nodes.get(tile.index) else {
+                continue;
+            };
+            let fill = tile_style(&theme, app, node);
+            for y in clip.y..clip.bottom() {
+                for x in clip.x..clip.right() {
+                    let row = (y - inner.y) as usize;
+                    let col = (x - inner.x) as usize;
+                    if let Some(cell) = fills.get_mut(row).and_then(|row| row.get_mut(col)) {
+                        *cell = fill;
+                    }
                 }
+            }
+        }
+
+        let glyphs = if app.options.ascii {
+            treemap::BorderGlyphs::ascii()
+        } else {
+            treemap::BorderGlyphs::unicode()
+        };
+        let selected = tiles.iter().rev().find(|tile| tile.id == app.selection);
+        let selected_grid = selected.and_then(|tile| {
+            let clip = clip_rect(tile.rect, inner);
+            if clip.width >= 2 && clip.height >= 2 {
+                let mut sel = treemap::BorderGrid::new(inner);
+                sel.outline(clip);
+                Some(sel)
+            } else {
+                None
+            }
+        });
+
+        let buf = frame.buffer_mut();
+        for (row, fill_row) in fills.iter().enumerate() {
+            for (col, fill) in fill_row.iter().enumerate() {
+                let style = match fill {
+                    Fill::Background => Style::default().fg(theme.text),
+                    Fill::Tile(bg) => Style::default().fg(Theme::text_on(*bg)).bg(*bg),
+                };
+                buf[(inner.x + col as u16, inner.y + row as u16)].set_style(style);
+            }
+        }
+        for (x, y, edges) in grid.cells() {
+            if let Some(glyph) = glyphs.glyph(edges) {
+                buf[(x, y)]
+                    .set_char(glyph)
+                    .set_style(Style::default().fg(theme.line));
+            }
+        }
+        if let Some(sel) = &selected_grid {
+            for (x, y, edges) in sel.cells() {
+                if let Some(glyph) = glyphs.glyph(edges) {
+                    buf[(x, y)]
+                        .set_char(glyph)
+                        .set_style(Style::default().fg(theme.accent));
+                }
+            }
+        }
+
+        // Labels last, parents first so children can draw over their container's label band.
+        let mut ordered: Vec<&treemap::Tile> = tiles.iter().collect();
+        ordered.sort_by_key(|tile| tile.depth);
+        for tile in ordered {
+            let Some(node) = app.map_nodes.get(tile.index) else {
+                continue;
+            };
+            let clip = clip_rect(tile.rect, inner);
+            // Framed tiles label inside their border; unframed ones fill the cell.
+            let inner_rect = if clip.width >= 2 && clip.height >= 3 {
+                inset(clip)
+            } else {
+                clip
+            };
+            if inner_rect.width < 3 || inner_rect.height < 1 {
+                continue;
+            }
+            let bg = match tile_style(&theme, app, node) {
+                Fill::Tile(color) => color,
+                Fill::Background => theme.panel,
+            };
+            let fg = Theme::text_on(bg);
+            let is_selected = app.selection == tile.id && tile.id >= 0;
+            let marked = node.id >= 0 && app.marks.contains_node(node.id);
+            let mut style = Style::default().fg(fg).bg(bg);
+            if is_selected {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            let mut y = inner_rect.y;
+            let name = if node.aggregate {
+                format!("▒ {} more", node.name)
+            } else if marked {
+                format!("✓ {}", node.name)
+            } else {
+                node.name.clone()
             };
             buf.set_stringn(
-                inner.x,
-                inner.y + 1,
-                truncate(&value, inner.width as usize),
-                inner.width as usize,
-                Style::default().fg(fg),
+                inner_rect.x,
+                y,
+                truncate(&name, inner_rect.width as usize),
+                inner_rect.width as usize,
+                style,
             );
+            // Containers only reserve their label band; children fill the body.
+            if has_children(tile) {
+                continue;
+            }
+            y += 1;
+            if inner_rect.height >= 2 && y < inner_rect.bottom() && inner_rect.width >= 8 {
+                let value = if app.state.metric == Metric::Files {
+                    format!("{} files", format_count(node.files))
+                } else {
+                    format_bytes(node.metric_value(app.state.metric))
+                };
+                buf.set_stringn(
+                    inner_rect.x,
+                    y,
+                    truncate(&value, inner_rect.width as usize),
+                    inner_rect.width as usize,
+                    Style::default().fg(fg).bg(bg),
+                );
+                y += 1;
+            }
+            if inner_rect.height >= 3 && y < inner_rect.bottom() && inner_rect.width >= 18 {
+                let extra = if node.aggregate {
+                    "aggregate · not markable".to_string()
+                } else if marked {
+                    format!(
+                        "MARKED · {} · {} files",
+                        node.category.label(),
+                        format_count(node.files)
+                    )
+                } else {
+                    format!(
+                        "{} · {} files",
+                        node.category.label(),
+                        format_count(node.files)
+                    )
+                };
+                buf.set_stringn(
+                    inner_rect.x,
+                    y,
+                    truncate(&extra, inner_rect.width as usize),
+                    inner_rect.width as usize,
+                    Style::default().fg(fg).bg(bg),
+                );
+            }
         }
-        if inner.height >= 3 && inner.width >= 16 && !node.aggregate {
-            let extra = format!(
-                "{} · {} files",
-                node.category.label(),
-                format_count(node.files)
-            );
+    }
+
+    if let Some(legend_rect) = legend_rect {
+        let buf = frame.buffer_mut();
+        let mut x = legend_rect.x;
+        for (bytes, label) in [
+            (1024u64 * 1024, "1M"),
+            (10 * 1024 * 1024, "10M"),
+            (100 * 1024 * 1024, "100M"),
+            (1024 * 1024 * 1024, "1G"),
+            (4 * 1024 * 1024 * 1024, "4G"),
+            (10 * 1024 * 1024 * 1024, "10G+"),
+        ] {
+            let text = format!(" {label} ");
+            if x + text.width() as u16 > legend_rect.right() {
+                break;
+            }
             buf.set_stringn(
-                inner.x,
-                inner.y + 2,
-                truncate(&extra, inner.width as usize),
-                inner.width as usize,
-                Style::default().fg(fg),
+                x,
+                legend_rect.y,
+                &text,
+                text.width(),
+                Style::default()
+                    .fg(Theme::text_on(Theme::size_color(bytes)))
+                    .bg(Theme::size_color(bytes)),
             );
+            x += text.width() as u16 + 1;
         }
     }
 }
 
-fn tile_fill(theme: &Theme, app: &App, node: &crate::treemap::TileNode) -> Color {
-    let base = if node.aggregate {
-        theme.panel_alt
-    } else {
-        match app.state.metric {
-            Metric::Files => Theme::category_color(node.category),
-            _ => Theme::size_color(node.metric_value(app.state.metric)),
-        }
+/// A tile fill: either the map background or a solid tile color.
+#[derive(Clone, Copy)]
+enum Fill {
+    Background,
+    Tile(Color),
+}
+
+fn tile_style(theme: &Theme, app: &App, node: &crate::treemap::TileNode) -> Fill {
+    if node.aggregate {
+        return Fill::Tile(theme.panel_alt);
+    }
+    let base = match app.state.metric {
+        Metric::Files => Theme::category_color(node.category),
+        _ => Theme::size_color(node.metric_value(app.state.metric)),
     };
     if app.selection == node.id && node.id >= 0 {
-        blend(base, theme.accent, 0.28)
+        Fill::Tile(blend(base, theme.accent, 0.28))
     } else {
-        base
+        Fill::Tile(base)
+    }
+}
+
+fn clip_rect(rect: Rect, area: Rect) -> Rect {
+    let x0 = rect.x.max(area.x);
+    let y0 = rect.y.max(area.y);
+    let x1 = rect.right().min(area.right());
+    let y1 = rect.bottom().min(area.bottom());
+    Rect {
+        x: x0,
+        y: y0,
+        width: x1.saturating_sub(x0),
+        height: y1.saturating_sub(y0),
+    }
+}
+
+fn inset(rect: Rect) -> Rect {
+    Rect {
+        x: rect.x.saturating_add(1),
+        y: rect.y.saturating_add(1),
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
     }
 }
 
@@ -324,10 +496,21 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
-    let files_w = 9u16.min(inner.width / 6).max(1);
-    let size_w = 9u16.min(inner.width / 6).max(1);
+    let files_w = 11u16.min(inner.width / 5).max(1);
+    let size_w = 10u16.min(inner.width / 5).max(1);
     let pct_w = 5u16;
-    let fixed = 2 + size_w + 1 + pct_w + 1 + files_w;
+    // Share bars only appear when there is room for a readable one.
+    let bar_w = if inner.width >= 72 {
+        inner
+            .width
+            .saturating_sub(2 + 12 + size_w + 1 + pct_w + 1 + files_w + 10)
+            .min(18)
+    } else {
+        0
+    };
+    let bar_w = if bar_w >= 6 { bar_w } else { 0 };
+    let bar_gap = if bar_w > 0 { bar_w + 1 } else { 0 };
+    let fixed = 2 + size_w + 1 + bar_gap + pct_w + 1 + files_w;
     let name_w = inner.width.saturating_sub(fixed);
 
     let header_style = Style::default()
@@ -360,8 +543,19 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         header_style,
     );
     x += size_w;
-    buf.set_stringn(x, inner.y, " ", 1, header_style);
-    x += 1;
+    if bar_w > 0 {
+        buf.set_stringn(
+            x + 1,
+            inner.y,
+            pad("", bar_w as usize),
+            bar_w as usize,
+            header_style,
+        );
+        x += bar_w + 1;
+    } else {
+        buf.set_stringn(x, inner.y, " ", 1, header_style);
+        x += 1;
+    }
     buf.set_stringn(
         x,
         inner.y,
@@ -389,11 +583,22 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             break;
         }
         let selected = node.id == app.selection;
+        let node_path = app.node_path(node.id);
+        let marked = app.marks.contains_path(&node_path);
+        let row_bg = if selected {
+            theme.selection_bg
+        } else if marked {
+            blend(theme.bg, theme.amber, 0.16)
+        } else {
+            theme.bg
+        };
         let row_style = if selected {
             Style::default()
-                .bg(theme.selection_bg)
+                .bg(row_bg)
                 .fg(theme.text)
                 .add_modifier(Modifier::BOLD)
+        } else if marked {
+            Style::default().bg(row_bg).fg(theme.amber)
         } else {
             Style::default().fg(theme.text)
         };
@@ -404,11 +609,15 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             height: 1,
         };
         buf.set_style(row, row_style);
-        let marker = match node.kind {
-            NodeKind::Directory => "▸ ",
-            NodeKind::File => "· ",
-            NodeKind::Symlink => "↳ ",
-            NodeKind::Other => "? ",
+        let marker = if marked {
+            "✓ "
+        } else {
+            match node.kind {
+                NodeKind::Directory => "▸ ",
+                NodeKind::File => "· ",
+                NodeKind::Symlink => "↳ ",
+                NodeKind::Other => "? ",
+            }
         };
         let mut x = inner.x;
         buf.set_stringn(
@@ -417,12 +626,12 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             marker,
             2,
             Style::default()
-                .fg(Theme::category_color(node.category))
-                .bg(if selected {
-                    theme.selection_bg
+                .fg(if marked {
+                    theme.amber
                 } else {
-                    theme.bg
-                }),
+                    Theme::category_color(node.category)
+                })
+                .bg(row_bg),
         );
         x += 2;
         let name_style = if node.kind.is_dir() {
@@ -430,8 +639,8 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         } else {
             Style::default().fg(theme.muted)
         };
-        let name_style = if selected {
-            name_style.bg(theme.selection_bg)
+        let name_style = if selected || marked {
+            name_style.bg(row_bg)
         } else {
             name_style
         };
@@ -449,9 +658,45 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             y,
             right(&size, size_w as usize),
             size_w as usize,
-            Style::default().fg(if selected { theme.accent } else { theme.text }),
+            Style::default()
+                .fg(if marked {
+                    theme.amber
+                } else if selected {
+                    theme.accent
+                } else {
+                    theme.text
+                })
+                .bg(row_bg),
         );
-        x += size_w + 1;
+        x += size_w;
+        if bar_w > 0 {
+            buf.set_stringn(x, y, " ", 1, row_style);
+            x += 1;
+            let fraction = if root_size == 0 {
+                0.0
+            } else {
+                (node.size as f64 / root_size as f64).clamp(0.0, 1.0)
+            };
+            let filled = (fraction * bar_w as f64).round() as u16;
+            let bar: String =
+                "█".repeat(filled as usize) + &"░".repeat(bar_w.saturating_sub(filled) as usize);
+            buf.set_stringn(
+                x,
+                y,
+                &bar,
+                bar_w as usize,
+                Style::default()
+                    .fg(if marked {
+                        theme.amber
+                    } else {
+                        Theme::size_color(node.size)
+                    })
+                    .bg(row_bg),
+            );
+            x += bar_w + 1;
+        } else {
+            x += 1;
+        }
         let pct = if root_size == 0 {
             "0%".to_string()
         } else {
@@ -462,7 +707,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             y,
             right(&pct, pct_w as usize),
             pct_w as usize,
-            Style::default().fg(theme.muted),
+            Style::default().fg(theme.muted).bg(row_bg),
         );
         x += pct_w + 1;
         let files = format_count(node.files);
@@ -711,23 +956,73 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let hints = if app.show_help {
-        "HELP · ? or Esc close"
+    let mode = if app.removal.is_some() {
+        "REMOVING"
+    } else if app.review.is_some() {
+        "REVIEW"
+    } else if app.scan.is_some() {
+        "SCANNING"
+    } else if app.show_help {
+        "HELP"
     } else {
-        "↑↓ select  Enter open  ⌫ parent  Tab sidebar  Space mark  / filter  ? help  q quit"
+        "READY"
     };
+    let narrow = area.width < 90;
+    let hints = match mode {
+        "REVIEW" => {
+            if narrow {
+                "Enter confirm  D permanent  Esc back"
+            } else {
+                "Enter confirm  D permanent  x exclude  Esc back"
+            }
+        }
+        "SCANNING" => "Esc cancel scan",
+        _ if narrow => "↑↓ Enter Space R / ? q",
+        _ => "↑↓ select  Enter open  Space mark  R review  / filter  ? help  q quit",
+    };
+    let mut left = format!(" {mode}");
+    if !app.marks.is_empty() {
+        left.push_str(&format!(
+            " · {} marked · {}",
+            app.marks.len(),
+            format_bytes(app.marks.total_size())
+        ));
+    }
+    if app.scan_errors > 0 {
+        left.push_str(&format!(" · {} unreadable", app.scan_errors));
+    }
+    if app.map_zoom() > 1.0 && app.state.view == "map" {
+        left.push_str(&format!(" · {}%", (app.map_zoom() * 100.0).round()));
+    }
     let message = if app.message.is_empty() {
-        hints.to_string()
+        app.error_log
+            .last()
+            .cloned()
+            .unwrap_or_else(|| hints.to_string())
     } else {
-        format!("{}  ·  {}", app.message, hints)
+        app.message.clone()
     };
+    let available = area.width.saturating_sub(left.width() as u16 + 2) as usize;
+    let right = if available > hints.len() + 8 {
+        format!(
+            "{}  ·  {}",
+            truncate(&message, available.saturating_sub(hints.width() + 6)),
+            hints
+        )
+    } else {
+        String::new()
+    };
+    let text = format!("{left}  {right}");
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!(
-                " {}",
-                truncate(&message, area.width.saturating_sub(2) as usize)
-            ),
-            Style::default().fg(theme.muted).bg(theme.panel),
+            truncate(&text, area.width.saturating_sub(1) as usize),
+            Style::default()
+                .fg(if app.marks.is_empty() {
+                    theme.muted
+                } else {
+                    theme.amber
+                })
+                .bg(theme.panel),
         ))),
         area,
     );
@@ -760,6 +1055,309 @@ fn draw_input_line(
     );
 }
 
+fn draw_review(frame: &mut Frame, area: Rect, theme: &Theme, review: &crate::app::ReviewState) {
+    let width = area.width.saturating_sub(4).clamp(40, 96);
+    let height = area.height.saturating_sub(4).clamp(12, 28);
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
+    let title = if review.mode == RemovalMode::Permanent {
+        " Permanently delete "
+    } else {
+        " Review removal "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
+        .border_style(
+            Style::default().fg(if review.mode == RemovalMode::Permanent {
+                theme.danger
+            } else {
+                theme.accent
+            }),
+        )
+        .title(Span::styled(title, Style::default().fg(theme.accent)));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 4 {
+        return;
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let headline = match review.mode {
+        RemovalMode::Trash => format!(
+            "Move {} item(s) ({} on disk) to Trash?",
+            review.items.len(),
+            format_bytes(review.total_size())
+        ),
+        RemovalMode::Permanent => format!(
+            "Permanently delete {} item(s) ({} on disk)?",
+            review.items.len(),
+            format_bytes(review.total_size())
+        ),
+    };
+    lines.push(Line::from(Span::styled(
+        headline,
+        Style::default()
+            .fg(if review.mode == RemovalMode::Permanent {
+                theme.danger
+            } else {
+                theme.text
+            })
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        format!("{} files", format_count(review.total_files())),
+        Style::default().fg(theme.muted),
+    )));
+    lines.push(Line::from(""));
+
+    // Items occupy the middle; reservations: headline(3) + note(2) + actions(2).
+    let list_height = inner.height.saturating_sub(8) as usize;
+    let visible = list_height.max(1);
+    let scroll = review
+        .focus
+        .saturating_sub(visible.saturating_sub(1))
+        .max(review.scroll.min(review.items.len().saturating_sub(1)));
+    for (offset, mark) in review.items.iter().enumerate().skip(scroll).take(visible) {
+        let focused = offset == review.focus;
+        let style = if focused {
+            Style::default()
+                .fg(theme.text)
+                .bg(theme.selection_bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text)
+        };
+        let size = format_bytes(mark.size);
+        let size_col = 10;
+        let path_width = (inner.width as usize).saturating_sub(size_col + 4);
+        lines.push(Line::from(vec![
+            Span::styled(
+                if focused { "▶ " } else { "  " }.to_string(),
+                Style::default().fg(theme.accent),
+            ),
+            Span::styled(
+                pad_trunc(&mark.path.display().to_string(), path_width),
+                style,
+            ),
+            Span::styled(
+                format!(" {:>width$}", size, width = size_col),
+                Style::default().fg(theme.amber).bg(if focused {
+                    theme.selection_bg
+                } else {
+                    theme.bg
+                }),
+            ),
+        ]));
+    }
+    if review.items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Nothing to remove.",
+            Style::default().fg(theme.muted),
+        )));
+    }
+    while lines.len() < inner.height as usize - 3 {
+        lines.push(Line::from(""));
+    }
+    let note = match review.mode {
+        RemovalMode::Trash => crate::remove::trash_note(),
+        RemovalMode::Permanent => "This cannot be undone.",
+    };
+    lines.push(Line::from(Span::styled(
+        note,
+        Style::default().fg(if review.mode == RemovalMode::Permanent {
+            theme.danger
+        } else {
+            theme.muted
+        }),
+    )));
+    if let Some(input) = &review.confirm_input {
+        lines.push(Line::from(vec![
+            Span::styled("Type DELETE to confirm: ", Style::default().fg(theme.text)),
+            Span::styled(
+                format!("{}▏", input.text),
+                Style::default()
+                    .fg(theme.danger)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    } else if let Some(error) = &review.error {
+        lines.push(Line::from(Span::styled(
+            truncate(error, inner.width as usize),
+            Style::default().fg(theme.danger),
+        )));
+    } else {
+        let actions = match review.mode {
+            RemovalMode::Trash => "x exclude   Enter Move to Trash   D Permanent   Esc back",
+            RemovalMode::Permanent => "x exclude   Enter type DELETE   Esc back",
+        };
+        lines.push(Line::from(Span::styled(
+            truncate(actions, inner.width as usize),
+            Style::default().fg(theme.muted),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_confirm(frame: &mut Frame, area: Rect, theme: &Theme, confirm: &crate::app::ConfirmState) {
+    let width = area.width.saturating_sub(6).clamp(36, 76);
+    let height = 10;
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
+        .border_style(Style::default().fg(theme.danger))
+        .title(Span::styled(
+            confirm.kind.title(),
+            Style::default().fg(theme.danger),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let lines = vec![
+        Line::from(Span::styled(
+            truncate(&confirm.message, inner.width as usize),
+            Style::default().fg(theme.text),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                format!("Type {} to confirm: ", confirm.kind.word()),
+                Style::default().fg(theme.text),
+            ),
+            Span::styled(
+                format!("{}▏", confirm.input.text),
+                Style::default()
+                    .fg(theme.danger)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Enter confirm   Esc cancel",
+            Style::default().fg(theme.muted),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_removal(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    progress: &crate::remove::RemovalSnapshot,
+) {
+    let width = area.width.saturating_sub(8).clamp(30, 64);
+    let popup = centered(area, width, 6);
+    opaque(frame, popup, theme);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
+        .border_style(Style::default().fg(theme.amber))
+        .title(Span::styled(" REMOVING ", Style::default().fg(theme.amber)));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "{} item(s) · {} files · {}",
+                format_count(progress.items),
+                format_count(progress.files),
+                format_bytes(progress.bytes)
+            ),
+            Style::default().fg(theme.text),
+        )),
+        Line::from(Span::styled(
+            truncate(&progress.current, inner.width as usize),
+            Style::default().fg(theme.muted),
+        )),
+        Line::from(Span::styled(
+            format!("{:.1}s", progress.elapsed.as_secs_f64()),
+            Style::default().fg(theme.muted),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_removal_report(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    report: &crate::remove::RemovalReport,
+) {
+    let width = area.width.saturating_sub(6).clamp(36, 80);
+    let height = (report.errors.len() as u16 + 8)
+        .min(area.height.saturating_sub(2))
+        .max(10);
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
+    let ok = report.errors.is_empty();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
+        .border_style(Style::default().fg(if ok { theme.accent } else { theme.danger }))
+        .title(Span::styled(
+            if ok {
+                " Removal complete "
+            } else {
+                " Removal finished with errors "
+            },
+            Style::default().fg(if ok { theme.accent } else { theme.danger }),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "{} item(s) removed · {} files · {}",
+                report.removed_count(),
+                format_count(report.removed_files),
+                format_bytes(report.removed_bytes)
+            ),
+            Style::default().fg(theme.text),
+        )),
+        Line::from(Span::styled(
+            format!("{:.1}s elapsed", report.elapsed.as_secs_f64()),
+            Style::default().fg(theme.muted),
+        )),
+        Line::from(""),
+    ];
+    for error in report.errors.iter().take(height as usize - 6) {
+        lines.push(Line::from(Span::styled(
+            truncate(
+                &format!("{}: {}", error.path.display(), error.message),
+                inner.width as usize,
+            ),
+            Style::default().fg(theme.danger),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Any key closes",
+        Style::default().fg(theme.muted),
+    )));
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Clear an area and paint it with the panel background so modals are opaque.
+fn opaque(frame: &mut Frame, area: Rect, theme: &Theme) {
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        ratatui::widgets::Block::default().style(Style::default().bg(theme.panel)),
+        area,
+    );
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    }
+}
+
 fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
     let Some(progress) = &app.progress else {
@@ -773,9 +1371,10 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         width,
         height,
     };
-    frame.render_widget(Clear, popup);
+    opaque(frame, popup, &theme);
     let block = Block::default()
         .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
         .border_style(Style::default().fg(theme.accent))
         .title(Span::styled(
             format!(" {} ", progress.phase.label()),
@@ -821,53 +1420,57 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme) {
-    let width = area.width.min(74);
-    let height = area.height.min(28);
-    let popup = Rect {
-        x: area.x + (area.width.saturating_sub(width)) / 2,
-        y: area.y + (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    };
-    frame.render_widget(Clear, popup);
+    let width = area.width.min(78);
+    let height = area.height.min(34);
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
     let block = Block::default()
         .borders(Borders::ALL)
+        .style(Style::default().bg(theme.panel))
         .border_style(Style::default().fg(theme.accent))
         .title(Span::styled(" Help ", Style::default().fg(theme.accent)));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
+    let section =
+        |title: &'static str| Line::from(Span::styled(title, Style::default().fg(theme.accent)));
     let lines = vec![
-        Line::from(Span::styled(
-            "Navigation",
-            Style::default().fg(theme.accent),
-        )),
-        Line::from("  ↑ ↓ / j k       move selection"),
-        Line::from("  PgUp / PgDn     page"),
-        Line::from("  g / G           first / last"),
+        section("Navigation"),
+        Line::from("  arrows/hjkl     move selection (spatial in the map)"),
+        Line::from("  PgUp / PgDn     page           g / G  first / last"),
         Line::from("  Enter           open folder"),
         Line::from("  Backspace       parent folder"),
         Line::from("  Alt+← / Alt+→   history back / forward"),
         Line::from(""),
-        Line::from(Span::styled("View", Style::default().fg(theme.accent))),
+        section("View"),
         Line::from("  v               toggle map / list"),
         Line::from("  m               metric: disk / apparent / files"),
         Line::from("  H               toggle hidden files"),
         Line::from("  1 / 2 / 3       map depth"),
         Line::from("  s / S           sort / reverse"),
-        Line::from("  /               filter"),
-        Line::from("  Tab             cycle sidebar page"),
+        Line::from("  /               filter direct children"),
+        Line::from("  Tab             cycle sidebar page     t toggle sidebar"),
+        Line::from("  + - 0           zoom in / out / fit"),
+        Line::from("  Shift+arrows    pan the map when zoomed"),
+        Line::from("  Ctrl+wheel      zoom the map at the cursor"),
         Line::from(""),
-        Line::from(Span::styled("Scan", Style::default().fg(theme.accent))),
-        Line::from("  p               scan another path"),
-        Line::from("  Ctrl+L          edit scan path"),
-        Line::from("  Ctrl+R          rescan current root"),
-        Line::from("  Esc             cancel scan / clear filter"),
+        section("Marks and removal"),
+        Line::from("  Space           mark / unmark the selection"),
+        Line::from("  u / U           unmark selection / clear all marks"),
+        Line::from("  R               review marked items"),
+        Line::from("  Enter           move reviewed items to Trash"),
+        Line::from("  D               permanent deletion (type DELETE)"),
+        Line::from("  E               empty the Trash (type EMPTY)"),
         Line::from(""),
-        Line::from(Span::styled("Removal", Style::default().fg(theme.accent))),
-        Line::from("  Space           mark / unmark"),
-        Line::from("  R               review marked"),
-        Line::from("  U               clear marks"),
+        section("Scan and clipboard"),
+        Line::from("  p / Ctrl+L      scan another path"),
+        Line::from("  Ctrl+R          rescan the current root"),
+        Line::from("  y               copy the selected path (OSC 52)"),
+        Line::from("  Esc             cancel scan / clear filter / fit"),
         Line::from(""),
+        Line::from(Span::styled(
+            "Symbolic links and other filesystems are not traversed; hard-linked bytes count once.",
+            Style::default().fg(theme.muted),
+        )),
         Line::from(Span::styled(
             "? / Esc close · q quit",
             Style::default().fg(theme.muted),

@@ -104,3 +104,72 @@ fn disk_120x40() {
     app.sidebar_page = 2;
     insta::assert_snapshot!("disk_120x40", render(&mut app, 120, 40));
 }
+
+fn select_first_child(app: &mut App) {
+    if let Some(node) = app.items.first() {
+        let id = node.id;
+        app.selection = id;
+    }
+}
+
+#[test]
+fn map_80x24() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    insta::assert_snapshot!("map_80x24", render(&mut app, 80, 24));
+}
+
+#[test]
+fn map_200x60() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    insta::assert_snapshot!("map_200x60", render(&mut app, 200, 60));
+}
+
+#[test]
+fn map_marked_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    select_first_child(&mut app);
+    app.toggle_mark();
+    insta::assert_snapshot!("map_marked_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn list_marked_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    select_first_child(&mut app);
+    app.toggle_mark();
+    insta::assert_snapshot!("list_marked_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn map_ascii_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    app.options.ascii = true;
+    insta::assert_snapshot!("map_ascii_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn review_120x40() {
+    let (_dir, mut app) = fixture();
+    select_first_child(&mut app);
+    app.toggle_mark();
+    app.open_review();
+    insta::assert_snapshot!("review_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn help_120x40() {
+    let (_dir, mut app) = fixture();
+    app.show_help = true;
+    insta::assert_snapshot!("help_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn too_small_50x14() {
+    let (_dir, mut app) = fixture();
+    insta::assert_snapshot!("too_small_50x14", render(&mut app, 50, 14));
+}

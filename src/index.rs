@@ -387,7 +387,14 @@ impl Index {
                 continue;
             }
             let remaining = budget.saturating_sub(nodes.len());
-            let limit = 64usize.min(remaining.saturating_sub(1)).max(1);
+            if remaining == 0 {
+                break;
+            }
+            // Split the remaining budget between this level's children and deeper levels so the
+            // map keeps a usable nesting depth.
+            let depth_left = (max_depth.saturating_sub(depth) + 1) as usize;
+            let share = (remaining / depth_left).max(1);
+            let limit = 64usize.min(share);
             let children = self.children_page(
                 dir,
                 Sort::Metric,
@@ -432,6 +439,16 @@ impl Index {
                     apparent: all.apparent.saturating_sub(fetched.apparent),
                     files: all.files.saturating_sub(fetched.files),
                 };
+                // Give the remainder a positive weight so it takes its share of the map instead of
+                // being treated as an empty sliver.
+                let weight = match metric {
+                    Metric::Disk => remainder.size,
+                    Metric::Apparent => remainder.apparent,
+                    Metric::Files => remainder.files,
+                };
+                if weight == 0 {
+                    continue;
+                }
                 nodes.push(TileNode {
                     id: -dir - 1,
                     parent: Some(dir),
@@ -444,11 +461,117 @@ impl Index {
                     depth,
                     aggregate: true,
                 });
+                if nodes.len() > budget {
+                    nodes.pop();
+                }
             }
         }
 
         nodes.truncate(budget);
         Ok(nodes)
+    }
+
+    /// Remove a node and all of its descendants, then subtract the removed totals from every
+    /// ancestor so the rest of the index stays consistent.
+    pub fn remove_subtree(&mut self, id: NodeId) -> Result<()> {
+        let Some(node) = self.node(id)? else {
+            return Ok(());
+        };
+        let mut ancestors = Vec::new();
+        let mut current = node.parent;
+        while let Some(parent) = current {
+            let Some(parent_node) = self.node(parent)? else {
+                break;
+            };
+            ancestors.push(parent_node.id);
+            current = parent_node.parent;
+        }
+        let totals = Totals {
+            size: node.size,
+            apparent: node.apparent,
+            files: node.files,
+        };
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "WITH RECURSIVE sub(id) AS (
+                 SELECT id FROM nodes WHERE id = ?1
+                 UNION ALL
+                 SELECT n.id FROM nodes n JOIN sub ON n.parent = sub.id
+             )
+             DELETE FROM nodes WHERE id IN (SELECT id FROM sub)",
+            params![id],
+        )?;
+        {
+            let mut update = tx.prepare(
+                "UPDATE nodes
+                 SET size = MAX(0, size - ?1),
+                     apparent = MAX(0, apparent - ?2),
+                     files = MAX(0, files - ?3)
+                 WHERE id = ?4",
+            )?;
+            for ancestor in ancestors {
+                update.execute(params![
+                    totals.size as i64,
+                    totals.apparent as i64,
+                    totals.files as i64,
+                    ancestor
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Resolve a visible path back to a node id without modifying the index.
+    pub fn node_id_by_path(&self, path: &Path, root: &Path) -> Result<Option<NodeId>> {
+        let Ok(relative) = path.strip_prefix(root) else {
+            return Ok(None);
+        };
+        let mut current = 0;
+        for component in relative.components() {
+            let name = component.as_os_str().to_string_lossy().to_string();
+            let next: Option<NodeId> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
+                    params![current, name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match next {
+                Some(id) => current = id,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(current))
+    }
+
+    /// Resolve a visible path back to a node id and remove that subtree.
+    pub fn remove_subtree_by_path(&mut self, path: &Path, root: &Path) -> Result<Vec<NodeId>> {
+        let Ok(relative) = path.strip_prefix(root) else {
+            return Ok(Vec::new());
+        };
+        let mut current = 0;
+        for component in relative.components() {
+            let name = component.as_os_str().to_string_lossy().to_string();
+            let next: Option<NodeId> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
+                    params![current, name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match next {
+                Some(id) => current = id,
+                None => return Ok(Vec::new()),
+            }
+        }
+        if current == 0 {
+            return Ok(Vec::new());
+        }
+        self.remove_subtree(current)?;
+        Ok(vec![current])
     }
 
     pub fn conn(&self) -> &Connection {

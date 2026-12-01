@@ -9,8 +9,13 @@ use ratatui::layout::Rect;
 
 use crate::cli::Options;
 use crate::index::Index;
+use crate::map::{LayoutCache, LayoutKey, MapProjection};
+use crate::marks::{Mark, MarkOutcome, Marks};
 use crate::model::{Node, NodeId, format_bytes};
 use crate::platform::{self, DiskSpace};
+use crate::remove::{
+    self, Identity, RemovalHandle, RemovalItem, RemovalMode, RemovalReport, RemovalSnapshot,
+};
 use crate::scan::{self, ProgressSnapshot, ScanOptions, ScanProgress, ScanResult};
 use crate::state::{PersistentState, state_path};
 use crate::theme::Theme;
@@ -24,6 +29,97 @@ pub struct ScanHandle {
 
 enum WorkerEvent {
     Done(Result<ScanResult, String>),
+}
+
+/// Review modal state: every marked item with its full path, plus per-item exclusion.
+pub struct ReviewState {
+    pub items: Vec<Mark>,
+    pub focus: usize,
+    pub scroll: usize,
+    pub mode: RemovalMode,
+    pub confirm_input: Option<InputState>,
+    pub error: Option<String>,
+}
+
+impl ReviewState {
+    pub fn new(items: Vec<Mark>) -> Self {
+        Self {
+            items,
+            focus: 0,
+            scroll: 0,
+            mode: RemovalMode::Trash,
+            confirm_input: None,
+            error: None,
+        }
+    }
+
+    pub fn total_size(&self) -> u64 {
+        self.items.iter().map(|mark| mark.size).sum()
+    }
+
+    pub fn total_files(&self) -> u64 {
+        self.items.iter().map(|mark| mark.files).sum()
+    }
+
+    pub fn focused(&self) -> Option<&Mark> {
+        self.items.get(self.focus)
+    }
+
+    pub fn exclude_focused(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        let focus = self.focus.min(self.items.len() - 1);
+        self.items.remove(focus);
+        if self.focus >= self.items.len() {
+            self.focus = self.items.len().saturating_sub(1);
+            self.scroll = self.scroll.min(self.focus);
+        }
+    }
+
+    pub fn message_wrong_word(&mut self, word: &str) {
+        self.error = Some(format!("Type {word} exactly, then press Enter."));
+    }
+
+    pub fn move_focus(&mut self, delta: i64) {
+        if self.items.is_empty() {
+            return;
+        }
+        let max = self.items.len() - 1;
+        self.focus = (self.focus as i64 + delta).clamp(0, max as i64) as usize;
+        if self.focus < self.scroll {
+            self.scroll = self.focus;
+        }
+    }
+}
+
+/// A typed confirmation (Empty Trash, quit with marks).
+pub struct ConfirmState {
+    pub kind: ConfirmKind,
+    pub input: InputState,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKind {
+    EmptyTrash { items: usize },
+    QuitWithMarks { marks: usize },
+}
+
+impl ConfirmKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            ConfirmKind::EmptyTrash { .. } => "EMPTY",
+            ConfirmKind::QuitWithMarks { .. } => "QUIT",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ConfirmKind::EmptyTrash { .. } => " Empty Trash ",
+            ConfirmKind::QuitWithMarks { .. } => " Quit with marks? ",
+        }
+    }
 }
 
 pub struct InputState {
@@ -115,6 +211,23 @@ pub struct App {
     pub progress: Option<ProgressSnapshot>,
     pub disk: Option<DiskSpace>,
     pub map_nodes: Vec<TileNode>,
+    pub layout_cache: LayoutCache,
+    pub marks: Marks,
+    pub review: Option<ReviewState>,
+    pub confirm: Option<ConfirmState>,
+    pub removal: Option<RemovalHandle>,
+    pub removal_progress: Option<RemovalSnapshot>,
+    pub removal_result: Option<RemovalReport>,
+    pub hover: Option<NodeId>,
+    pub generation: u64,
+    pub map_zoom: f64,
+    pub map_pan: (f64, f64),
+    pub map_zoom_changed_at: Option<Instant>,
+    pub last_map_rect: Rect,
+    pub map_rect: Rect,
+    pub scan_errors: u64,
+    pub errors: Option<Vec<scan::ScanIssue>>,
+    pub error_log: Vec<String>,
     pub history_back: Vec<NodeId>,
     pub history_forward: Vec<NodeId>,
     pub last_list_height: usize,
@@ -153,6 +266,23 @@ impl App {
             progress: None,
             disk: None,
             map_nodes: Vec::new(),
+            layout_cache: LayoutCache::default(),
+            marks: Marks::default(),
+            review: None,
+            confirm: None,
+            removal: None,
+            removal_progress: None,
+            removal_result: None,
+            hover: None,
+            generation: 0,
+            map_zoom: 1.0,
+            map_pan: (0.0, 0.0),
+            map_zoom_changed_at: None,
+            last_map_rect: Rect::default(),
+            map_rect: Rect::default(),
+            scan_errors: 0,
+            errors: None,
+            error_log: Vec::new(),
             history_back: Vec::new(),
             history_forward: Vec::new(),
             last_list_height: 0,
@@ -193,6 +323,10 @@ impl App {
             self.disk = platform::disk_space(&PathBuf::from(&root.name)).ok();
         }
         self.filter = None;
+        self.scan_errors = result.error_count;
+        self.errors = Some(result.issues.clone());
+        self.generation = self.generation.saturating_add(1);
+        self.reset_map();
         self.refresh_view(self.last_list_height.max(20));
         self.message = if result.error_count > 0 {
             format!(
@@ -260,6 +394,7 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        self.poll_removal();
         if let Some(scan) = &self.scan {
             self.progress = Some(scan.progress.snapshot());
             self.dirty = true;
@@ -357,6 +492,14 @@ impl App {
             .as_ref()
             .and_then(|index| index.path(self.current).ok())
             .unwrap_or_else(|| self.root_path())
+    }
+
+    /// Visible path of any indexed node. Used by the list to test marks.
+    pub fn node_path(&self, id: NodeId) -> PathBuf {
+        self.index
+            .as_ref()
+            .and_then(|index| index.path(id).ok())
+            .unwrap_or_default()
     }
 
     pub fn selected_path(&self) -> PathBuf {
@@ -458,11 +601,30 @@ impl App {
         } else {
             self.options.theme.clone()
         };
+        if let Some(errors) = &self.errors {
+            self.error_log = errors
+                .iter()
+                .map(|issue| format!("{}: {}", issue.path.display(), issue.message))
+                .collect();
+        }
         self.state.save(&self.state_path)
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
         if key.kind != crossterm::event::KeyEventKind::Press {
+            return;
+        }
+        if self.removal_result.is_some() {
+            self.removal_result = None;
+            self.dirty = true;
+            return;
+        }
+        if self.confirm.is_some() {
+            self.handle_confirm_input(key);
+            return;
+        }
+        if self.review.is_some() {
+            self.handle_review_key(key);
             return;
         }
         if self.path_input.is_some() {
@@ -483,12 +645,32 @@ impl App {
             return;
         }
 
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
+        // Global keys first, then mode-specific movement.
         match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('q') if !ctrl => {
+                if !self.marks.is_empty() {
+                    let marks = self.marks.len();
+                    self.confirm = Some(ConfirmState {
+                        kind: ConfirmKind::QuitWithMarks { marks },
+                        input: InputState::new(""),
+                        message: format!(
+                            "Quit with {marks} marked item(s)? Marks are not saved. Type QUIT to confirm."
+                        ),
+                    });
+                    self.dirty = true;
+                    return;
+                }
                 self.should_quit = true;
             }
+            KeyCode::Char('c') if ctrl => self.should_quit = true,
             KeyCode::Char('?') | KeyCode::F(1) => self.show_help = true,
+            KeyCode::Char('e') if self.has_scan_errors() && !ctrl && !alt => {
+                self.show_errors();
+            }
             KeyCode::Esc => {
                 if self.filter.is_some() {
                     self.filter = None;
@@ -497,24 +679,29 @@ impl App {
                     self.message = "Filter cleared.".to_string();
                 } else if self.scan.is_some() {
                     self.cancel_scan();
+                } else if self.map_zoom() > 1.0 {
+                    self.reset_map();
+                } else {
+                    self.select_current();
                 }
             }
-            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('r') if ctrl => {
                 let path = self.root_path();
                 self.start_scan(path);
             }
-            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('p') if ctrl => {
                 self.path_input = Some(InputState::new(self.root_path().display().to_string()));
             }
-            KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('l') if ctrl => {
                 self.path_input = Some(InputState::new(self.root_path().display().to_string()));
             }
-            KeyCode::Char('p') => {
+            KeyCode::Char('p') if !alt && !shift => {
                 self.path_input = Some(InputState::new(self.root_path().display().to_string()));
             }
             KeyCode::Char('m') => {
                 self.state.metric = self.state.metric.next();
                 self.selected_index = 0;
+                self.reset_map();
                 self.refresh_view(self.last_list_height);
                 self.message = format!("Metric: {}", self.state.metric.label());
             }
@@ -530,7 +717,7 @@ impl App {
             KeyCode::Char('1') => self.set_depth(1),
             KeyCode::Char('2') => self.set_depth(2),
             KeyCode::Char('3') => self.set_depth(3),
-            KeyCode::Char('s') => {
+            KeyCode::Char('s') if !ctrl => {
                 self.state.sort = self.state.sort.next();
                 self.selected_index = 0;
                 self.refresh_view(self.last_list_height);
@@ -550,6 +737,10 @@ impl App {
                 } else {
                     "map".to_string()
                 };
+                self.message = format!("View: {}", self.state.view);
+            }
+            KeyCode::Char('t') => {
+                self.state.sidebar_hidden = !self.state.sidebar_hidden;
             }
             KeyCode::Tab => {
                 self.sidebar_page = (self.sidebar_page + 1) % 3;
@@ -557,35 +748,610 @@ impl App {
             KeyCode::BackTab => {
                 self.sidebar_page = (self.sidebar_page + 2) % 3;
             }
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::Char(' ') => self.toggle_mark(),
+            KeyCode::Char('u') if ctrl => self.page(-1),
+            KeyCode::Char('u') => self.unmark_selection(),
+            KeyCode::Char('U') => self.clear_marks(),
+            KeyCode::Char('R') => self.open_review(),
+            KeyCode::Char('E') => self.open_empty_trash(),
+            KeyCode::Char('y') => self.copy_selected_path(),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.zoom_map_in(),
+            KeyCode::Char('-') if !alt => self.zoom_map_out(),
+            KeyCode::Char('_') => self.zoom_map_out(),
+            KeyCode::Char('0') => self.reset_map(),
+            KeyCode::Char('j') if shift => self.pan_map(0.0, -2.0),
+            KeyCode::Char('k') if shift => self.pan_map(0.0, 2.0),
+            KeyCode::Char('h') if shift => self.pan_map(2.0, 0.0),
+            KeyCode::Char('l') if shift => self.pan_map(-2.0, 0.0),
             KeyCode::PageDown => self.page(1),
             KeyCode::PageUp => self.page(-1),
+            KeyCode::Char('d') if ctrl => self.page(1),
             KeyCode::Char('g') => self.first(),
             KeyCode::Char('G') => self.last(),
             KeyCode::Enter => self.enter(),
             KeyCode::Backspace => self.go_parent(),
-            KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => self.history_back(),
-            KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => self.history_forward(),
+            KeyCode::Left if alt => self.history_back(),
+            KeyCode::Right if alt => self.history_forward(),
+            KeyCode::Down if shift => self.pan_map(0.0, -2.0),
+            KeyCode::Up if shift => self.pan_map(0.0, 2.0),
+            KeyCode::Left if shift => self.pan_map(2.0, 0.0),
+            KeyCode::Right if shift => self.pan_map(-2.0, 0.0),
+            _ => self.navigate(key),
+        }
+        self.dirty = true;
+    }
+
+    /// Arrows and Vim keys: spatial in the map, linear in the list.
+    fn navigate(&mut self, key: KeyEvent) {
+        let (dx, dy) = match key.code {
+            KeyCode::Left | KeyCode::Char('h') => (-1, 0),
+            KeyCode::Right | KeyCode::Char('l') => (1, 0),
+            KeyCode::Up | KeyCode::Char('k') => (0, -1),
+            KeyCode::Down | KeyCode::Char('j') => (0, 1),
+            _ => return,
+        };
+        if self.state.view == "map" && self.map_nodes.len() > 1 {
+            if self.map_zoom() > 1.0 {
+                return;
+            }
+            let from = self.selection;
+            if let Some(next) = self
+                .map_projection(self.last_map_rect)
+                .spatial(from, dx, dy)
+                .or_else(|| {
+                    // Selection may be the current folder: start from its largest child.
+                    let first = self
+                        .map_nodes
+                        .iter()
+                        .find(|node| node.parent == Some(self.current) && !node.aggregate)
+                        .map(|node| node.id)?;
+                    self.map_projection(self.last_map_rect)
+                        .spatial(first, dx, dy)
+                })
+            {
+                self.select_map_tile(next);
+            }
+            return;
+        }
+        match (dx, dy) {
+            (0, 1) => self.move_selection(1),
+            (0, -1) => self.move_selection(-1),
+            (1, 0) => self.enter(),
+            (-1, 0) => self.go_parent(),
+            _ => {}
+        }
+    }
+
+    fn set_depth(&mut self, depth: u8) {
+        self.state.depth = depth.clamp(1, 3);
+        self.reset_map();
+        self.refresh_view(self.last_list_height);
+        self.message = format!("Map depth: {}", self.state.depth);
+    }
+
+    pub fn map_zoom(&self) -> f64 {
+        self.map_zoom
+    }
+
+    pub fn has_scan_errors(&self) -> bool {
+        self.scan_errors > 0
+    }
+
+    fn show_errors(&mut self) {
+        if let Some(errors) = &self.errors {
+            let first = errors
+                .first()
+                .map(|issue| format!("{}: {}", issue.path.display(), issue.message))
+                .unwrap_or_else(|| "No unreadable paths.".to_string());
+            self.message = format!("{} unreadable path(s) · {first}", errors.len());
+        } else {
+            self.message = "No unreadable paths recorded.".to_string();
+        }
+        self.state.view = self.state.view.clone();
+    }
+
+    pub fn map_projection(&self, area: Rect) -> MapProjection {
+        let key = LayoutKey::new(
+            area,
+            self.current,
+            self.state.metric,
+            self.state.depth,
+            self.generation,
+            self.state.hidden,
+            self.map_nodes.len(),
+        );
+        let tiles = self.layout_cache.get(
+            key,
+            crate::map::LayoutInput {
+                area,
+                nodes: &self.map_nodes,
+                dir: self.current,
+                depth: self.state.depth,
+                metric: self.state.metric,
+                cell_aspect: self.cell_aspect(),
+            },
+        );
+        let mut projection = MapProjection::new(area, (*tiles).clone());
+        projection.zoom = self.map_zoom;
+        projection.pan_x = self.map_pan.0;
+        projection.pan_y = self.map_pan.1;
+        projection.clamp_pan();
+        projection
+    }
+
+    pub fn zoom_map_in(&mut self) {
+        let mut projection = self.map_projection(self.last_map_rect);
+        projection.zoom_in();
+        self.map_zoom = projection.zoom;
+        self.map_pan = (projection.pan_x, projection.pan_y);
+        self.map_zoom_changed_at = Some(Instant::now());
+        self.dirty = true;
+    }
+
+    pub fn zoom_map_out(&mut self) {
+        let mut projection = self.map_projection(self.last_map_rect);
+        projection.zoom_out();
+        self.map_zoom = projection.zoom;
+        self.map_pan = (projection.pan_x, projection.pan_y);
+        self.dirty = true;
+    }
+
+    pub fn reset_map(&mut self) {
+        self.map_zoom = 1.0;
+        self.map_pan = (0.0, 0.0);
+        self.dirty = true;
+    }
+
+    pub fn pan_map(&mut self, dx: f64, dy: f64) {
+        if self.map_zoom <= 1.0 {
+            return;
+        }
+        let mut projection = self.map_projection(self.last_map_rect);
+        projection.pan(dx, dy);
+        self.map_pan = (projection.pan_x, projection.pan_y);
+        self.dirty = true;
+    }
+
+    pub fn select_current(&mut self) {
+        self.selection = self.current;
+        self.dirty = true;
+    }
+
+    pub fn select_map_tile(&mut self, id: NodeId) {
+        self.selection = id;
+        if let Some(position) = self.items.iter().position(|node| node.id == id) {
+            self.selected_index = self.items_offset + position;
+        } else if let Some(node) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.node(id).ok().flatten())
+        {
+            let _ = node;
+        }
+        self.dirty = true;
+    }
+
+    /// Build the mark payload for the selection, if it can be marked.
+    fn selection_mark(&self) -> Result<Mark, MarkOutcome> {
+        if self.selection < 0 {
+            return Err(MarkOutcome::Aggregate);
+        }
+        if self.selection == 0 {
+            return Err(MarkOutcome::Root);
+        }
+        let node = if self.selection == self.current {
+            self.current_node()
+        } else {
+            self.selected_node()
+        };
+        let Some(node) = node else {
+            return Err(MarkOutcome::NotMarked);
+        };
+        if node.id == 0 {
+            return Err(MarkOutcome::Root);
+        }
+        Ok(Mark {
+            node_id: node.id,
+            path: self.selected_path(),
+            size: node.size,
+            apparent: node.apparent,
+            files: node.files,
+            is_dir: node.kind.is_dir(),
+        })
+    }
+
+    pub fn toggle_mark(&mut self) {
+        let path = self.selected_path();
+        if self.marks.contains_path(&path) {
+            self.marks.remove_subtree(&path);
+            self.message = format!("Unmarked {}.", path.display());
+            self.dirty = true;
+            return;
+        }
+        self.mark_selection();
+    }
+
+    pub fn unmark_selection(&mut self) {
+        let path = self.selected_path();
+        match self.marks.unmark(&path) {
+            MarkOutcome::Unmarked => {
+                self.message = format!("Unmarked {}.", path.display());
+            }
+            _ => {
+                self.message = "Selection is not marked.".to_string();
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn clear_marks(&mut self) {
+        let count = self.marks.len();
+        self.marks.clear();
+        self.message = if count == 0 {
+            "No marks to clear.".to_string()
+        } else {
+            format!("Cleared {count} mark(s).")
+        };
+        self.dirty = true;
+    }
+
+    fn mark_selection(&mut self) {
+        match self.selection_mark() {
+            Ok(mark) => {
+                let path = mark.path.clone();
+                match self.marks.mark(mark, false) {
+                    MarkOutcome::Marked => {
+                        self.message = format!("Marked {}.", path.display());
+                    }
+                    MarkOutcome::AlreadyMarked => {
+                        self.message = format!("{} is already marked.", path.display());
+                    }
+                    MarkOutcome::ReplacedDescendants(count) => {
+                        self.message =
+                            format!("Marked parent folder; {count} child mark(s) removed.");
+                    }
+                    MarkOutcome::ParentMarked(parent) => {
+                        self.message =
+                            format!("A parent folder is already marked: {}.", parent.display());
+                    }
+                    MarkOutcome::Root => {
+                        self.message = "The scan root cannot be marked.".to_string();
+                    }
+                    MarkOutcome::Aggregate | MarkOutcome::NotMarked | MarkOutcome::Unmarked => {
+                        self.message = "Aggregate tile — enter the folder or filter to mark items."
+                            .to_string();
+                    }
+                }
+            }
+            Err(MarkOutcome::Aggregate) => {
+                self.message =
+                    "Aggregate tile — enter the folder or filter to mark items.".to_string();
+            }
+            Err(MarkOutcome::Root) => {
+                self.message = "The scan root cannot be marked.".to_string();
+            }
+            Err(_) => {
+                self.message = "Nothing to mark.".to_string();
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn copy_selected_path(&mut self) {
+        let path = self.selected_path();
+        write_clipboard(&path.display().to_string());
+        self.message = format!("Copied {} (OSC 52).", path.display());
+        self.dirty = true;
+    }
+
+    pub fn open_review(&mut self) {
+        if self.marks.is_empty() {
+            self.message = "Nothing marked. Press Space to mark items.".to_string();
+            self.dirty = true;
+            return;
+        }
+        if self.removal.is_some() {
+            self.message = "Removal in progress; please wait.".to_string();
+            return;
+        }
+        self.review = Some(ReviewState::new(self.marks.reviewable()));
+        self.dirty = true;
+    }
+
+    pub fn open_empty_trash(&mut self) {
+        if self.removal.is_some() {
+            self.message = "Removal in progress; please wait.".to_string();
+            return;
+        }
+        match remove::trash_summary() {
+            Ok(summary) => {
+                self.confirm = Some(ConfirmState {
+                    kind: ConfirmKind::EmptyTrash {
+                        items: summary.items,
+                    },
+                    input: InputState::new(""),
+                    message: if summary.items == 0 {
+                        "The Trash is already empty. Type EMPTY to refresh.".to_string()
+                    } else {
+                        format!(
+                            "This permanently removes {} item(s) from the Trash. Type EMPTY to confirm.",
+                            summary.items
+                        )
+                    },
+                });
+            }
+            Err(error) => {
+                self.message = format!("Cannot read the Trash: {error}");
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn start_removal(&mut self, mode: RemovalMode) {
+        let Some(review) = self.review.take() else {
+            return;
+        };
+        let root = self.root_path();
+        let root_device = fs_metadata_dev(&root).unwrap_or(0);
+        let mut items = Vec::new();
+        for mark in &review.items {
+            let identity = match Identity::lstat_path(&mark.path) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    self.message =
+                        format!("Selection changed since scan. Rescan before removing. ({error})");
+                    self.review = Some(review);
+                    self.dirty = true;
+                    return;
+                }
+            };
+            items.push(RemovalItem {
+                node_id: mark.node_id,
+                path: mark.path.clone(),
+                identity,
+                size: mark.size,
+                files: mark.files,
+                is_dir: mark.is_dir,
+            });
+        }
+        if let Err(error) = remove::validate(&root, root_device, &items, mode) {
+            self.message =
+                format!("Selection changed since scan. Rescan before removing. ({error})");
+            let mut review = review;
+            review.error = Some(error.to_string());
+            self.review = Some(review);
+            self.dirty = true;
+            return;
+        }
+        self.removal = Some(remove::start(root, root_device, items, mode));
+        self.removal_progress = Some(RemovalSnapshot::default());
+        self.message = format!("{}…", mode.label());
+        self.dirty = true;
+    }
+
+    fn handle_review_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        if let Some(_input) = review.confirm_input.as_ref() {
+            // Typed DELETE confirmation for permanent removal.
+            match key.code {
+                KeyCode::Esc => {
+                    review.confirm_input = None;
+                    review.mode = RemovalMode::Trash;
+                }
+                KeyCode::Enter => {
+                    let typed = review
+                        .confirm_input
+                        .as_ref()
+                        .map(|input| input.text.clone())
+                        .unwrap_or_default();
+                    if typed == "DELETE" {
+                        review.mode = RemovalMode::Permanent;
+                        self.start_removal(RemovalMode::Permanent);
+                        self.dirty = true;
+                        return;
+                    }
+                    review.message_wrong_word("DELETE");
+                }
+                _ => {
+                    if let Some(input) = review.confirm_input.as_mut() {
+                        edit_input(input, key);
+                    }
+                }
+            }
+            self.dirty = true;
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.review = None;
+                self.message = "Review closed; marks kept.".to_string();
+            }
+            KeyCode::Char('c') if ctrl => {
+                self.review = None;
+            }
+            KeyCode::Down | KeyCode::Char('j') => review.move_focus(1),
+            KeyCode::Up | KeyCode::Char('k') => review.move_focus(-1),
+            KeyCode::PageDown => review.move_focus(8),
+            KeyCode::PageUp => review.move_focus(-8),
+            KeyCode::Char('x') | KeyCode::Delete => {
+                review.exclude_focused();
+                if review.items.is_empty() {
+                    self.message = "Nothing to remove.".to_string();
+                }
+            }
+            KeyCode::Char('D') => {
+                review.mode = RemovalMode::Permanent;
+                review.confirm_input = Some(InputState::new(""));
+            }
+            KeyCode::Enter => {
+                if review.items.is_empty() {
+                    self.review = None;
+                    self.message = "Nothing to remove.".to_string();
+                } else if review.mode == RemovalMode::Permanent {
+                    review.confirm_input = Some(InputState::new(""));
+                } else {
+                    self.start_removal(RemovalMode::Trash);
+                }
+            }
             _ => {}
         }
         self.dirty = true;
     }
 
-    fn set_depth(&mut self, depth: u8) {
-        self.state.depth = depth.clamp(1, 3);
+    fn handle_confirm_input(&mut self, key: KeyEvent) {
+        let Some(confirm) = self.confirm.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.confirm = None;
+            }
+            KeyCode::Enter => {
+                let typed = confirm.input.text.clone();
+                if typed != confirm.kind.word() {
+                    confirm.message = format!("Type {} exactly to confirm.", confirm.kind.word());
+                    self.dirty = true;
+                    return;
+                }
+                let kind = confirm.kind;
+                self.confirm = None;
+                match kind {
+                    ConfirmKind::EmptyTrash { .. } => match remove::empty_trash() {
+                        Ok(()) => {
+                            self.message = "Trash emptied.".to_string();
+                            self.disk = platform::disk_space(&self.root_path()).ok();
+                        }
+                        Err(error) => {
+                            self.message = format!("Could not empty the Trash: {error}");
+                        }
+                    },
+                    ConfirmKind::QuitWithMarks { .. } => {
+                        self.should_quit = true;
+                    }
+                }
+            }
+            _ => {
+                let input = &mut confirm.input;
+                edit_input(input, key);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn poll_removal(&mut self) {
+        let Some(handle) = self.removal.as_ref() else {
+            return;
+        };
+        self.removal_progress = Some(handle.progress.snapshot());
+        let report = handle.poll();
+        let Some(report) = report else {
+            return;
+        };
+        self.removal = None;
+        self.finish_removal(report);
+    }
+
+    fn finish_removal(&mut self, report: RemovalReport) {
+        let root = self.root_path();
+        let current_path = self.current_path();
+        for path in &report.removed {
+            if let Some(index) = self.index.as_mut() {
+                let _ = index.remove_subtree_by_path(path, &root);
+            }
+            self.marks.remove_subtree(path);
+            // If we were browsing inside a removed subtree, step back to its parent.
+            if current_path.starts_with(path) {
+                let parent = path.parent().unwrap_or(&root).to_path_buf();
+                if let Some(index) = self.index.as_ref() {
+                    self.current = index
+                        .node_id_by_path(&parent, &root)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0);
+                }
+                self.selection = self.current;
+                self.selected_index = 0;
+            }
+        }
+        self.generation = self.generation.saturating_add(1);
+        self.removal_result = Some(report.clone());
         self.refresh_view(self.last_list_height);
-        self.message = format!("Map depth: {}", self.state.depth);
+        self.disk = platform::disk_space(&self.root_path()).ok();
+        let mode = report.mode.unwrap_or(RemovalMode::Trash);
+        if report.errors.is_empty() {
+            self.message = match mode {
+                RemovalMode::Trash => format!(
+                    "Moved {} item(s) to Trash · {} files. {}",
+                    report.removed_count(),
+                    report.removed_files,
+                    remove::trash_note()
+                ),
+                RemovalMode::Permanent => format!(
+                    "Deleted {} item(s) · {} files · {} freed.",
+                    report.removed_count(),
+                    report.removed_files,
+                    format_bytes(report.removed_bytes)
+                ),
+            };
+        } else {
+            let first = report
+                .errors
+                .first()
+                .map(|error| format!("{}: {}", error.path.display(), error.message))
+                .unwrap_or_default();
+            self.message = format!(
+                "Removed {} item(s); {} failed. {first}",
+                report.removed_count(),
+                report.failed_count()
+            );
+        }
+        self.dirty = true;
     }
 
     pub fn cell_aspect(&self) -> f64 {
-        2.0
+        self.state.cell_aspect.clamp(1.0, 3.0)
     }
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
+        if self.review.is_some() || self.confirm.is_some() {
+            return;
+        }
+        let ctrl = mouse
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL);
         match mouse.kind {
-            MouseEventKind::ScrollDown => self.move_selection(3),
-            MouseEventKind::ScrollUp => self.move_selection(-3),
+            MouseEventKind::ScrollDown => {
+                if self.state.view == "map" && ctrl {
+                    self.zoom_map_out();
+                } else {
+                    self.move_selection(3);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if self.state.view == "map" && ctrl {
+                    self.zoom_map_in();
+                } else {
+                    self.move_selection(-3);
+                }
+            }
+            MouseEventKind::Moved => {
+                let point = (mouse.column, mouse.row);
+                if intersects(self.map_rect, point) && self.state.view == "map" {
+                    let tile = self
+                        .map_projection(self.last_map_rect)
+                        .hit(mouse.column, mouse.row)
+                        .map(|tile| tile.id);
+                    if tile != self.hover {
+                        self.hover = tile;
+                        self.dirty = true;
+                    }
+                } else if self.hover.take().is_some() {
+                    self.dirty = true;
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let point = (mouse.column, mouse.row);
                 if contains(self.list_rect, point)
@@ -597,43 +1363,42 @@ impl App {
                     if (index as u64) < self.total_items {
                         self.selected_index = index;
                         self.refresh_view(self.last_list_height);
+                        let now = Instant::now();
+                        let node_id = self.selection;
+                        if let Some((when, last)) = self.last_click
+                            && last == node_id
+                            && now.duration_since(when) < Duration::from_millis(400)
+                        {
+                            self.enter();
+                        }
+                        self.last_click = Some((now, node_id));
                     }
                     return;
                 }
-                if let Some(id) = self
-                    .tile_hits
-                    .iter()
-                    .rev()
-                    .find(|(rect, _)| contains(*rect, point))
-                    .map(|(_, id)| *id)
+                if let Some(tile) = self
+                    .map_projection(self.last_map_rect)
+                    .hit(mouse.column, mouse.row)
                 {
+                    self.select_map_tile(tile.id);
                     let now = Instant::now();
                     let double = self
                         .last_click
                         .map(|(when, last)| {
-                            last == id && now.duration_since(when) < Duration::from_millis(400)
+                            last == tile.id && now.duration_since(when) < Duration::from_millis(400)
                         })
                         .unwrap_or(false);
-                    self.last_click = Some((now, id));
-                    if id < 0 {
-                        return;
-                    }
-                    self.select_node_by_id(id);
-                    if double {
+                    self.last_click = Some((now, tile.id));
+                    if double && tile.id >= 0 {
                         self.enter();
+                    } else if !double && tile.id >= 0 && tile.aggregate {
+                        self.message = "Aggregate tile — enter the folder or filter to mark items."
+                            .to_string();
                     }
                 }
             }
             _ => {}
         }
         self.dirty = true;
-    }
-
-    fn select_node_by_id(&mut self, id: NodeId) {
-        if let Some(position) = self.items.iter().position(|node| node.id == id) {
-            self.selected_index = self.items_offset + position;
-        }
-        self.selection = id;
     }
 
     fn handle_path_input(&mut self, key: KeyEvent) {
@@ -731,6 +1496,70 @@ impl App {
         self.selected_index = 0;
         self.refresh_view(self.last_list_height);
     }
+}
+
+pub fn edit_input(input: &mut InputState, key: KeyEvent) {
+    match key.code {
+        KeyCode::Backspace => input.backspace(),
+        KeyCode::Delete => input.delete(),
+        KeyCode::Left => input.left(),
+        KeyCode::Right => input.right(),
+        KeyCode::Home => input.home(),
+        KeyCode::End => input.end(),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => input.clear(),
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            input.insert(ch)
+        }
+        _ => {}
+    }
+}
+
+fn fs_metadata_dev(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|metadata| metadata.dev())
+}
+
+fn write_clipboard(text: &str) {
+    use std::io::Write;
+    let encoded = base64_encode(text.as_bytes());
+    let sequence = format!("\x1b]52;c;{encoded}\x07");
+    let mut out = std::io::stdout();
+    let _ = out.write_all(sequence.as_bytes());
+    let _ = out.flush();
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) as usize & 0x3f] as char);
+        out.push(TABLE[(triple >> 12) as usize & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) as usize & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple as usize & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn intersects(rect: Rect, point: (u16, u16)) -> bool {
+    contains(rect, point)
 }
 
 fn theme_for(options: &Options, state: &PersistentState) -> Theme {
