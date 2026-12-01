@@ -10,6 +10,10 @@ review the full paths, and move them to the system Trash without leaving the
 terminal.
 
 > Status: `v0.1.0`. Scan, browse, map, mark, review, Trash, permanent deletion,
+
+![][ui_demo]
+
+[ui_demo]: https://raw.githubusercontent.com/liyu1981/disktree-tui/main/assets/ui_demo.png
 > Empty Trash, themes, color modes, mouse support, and responsive layouts are
 > implemented and covered by tests. See [`docs/usage.md`](docs/usage.md) for the
 > full keymap and safety model.
