@@ -1314,11 +1314,6 @@ impl App {
     }
 
     pub fn open_review(&mut self) {
-        if self.marks.is_empty() {
-            self.message = "Nothing marked. Press Space to mark items.".to_string();
-            self.dirty = true;
-            return;
-        }
         if self.removal.is_some() {
             self.message = "Removal in progress; please wait.".to_string();
             return;
