@@ -4,6 +4,7 @@ pub mod index;
 pub mod model;
 pub mod platform;
 pub mod scan;
+pub mod state;
 pub mod theme;
 pub mod treemap;
 pub mod ui;

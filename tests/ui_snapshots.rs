@@ -1,0 +1,106 @@
+use std::fs;
+use std::sync::Arc;
+
+use disktree_tui::app::App;
+use disktree_tui::cli::Options;
+use disktree_tui::scan::{ScanOptions, ScanProgress, scan};
+use disktree_tui::ui;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+
+fn fixture() -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("target")).unwrap();
+    fs::write(root.join("src/main.rs"), vec![0u8; 4096]).unwrap();
+    fs::write(root.join("src/ui.rs"), vec![0u8; 2048]).unwrap();
+    fs::write(root.join("README.md"), b"# fixture\n").unwrap();
+    fs::write(root.join("target/big.bin"), vec![0u8; 8192]).unwrap();
+
+    let options = Options {
+        path: Some(root.clone()),
+        state: Some(dir.path().join("state.json")),
+        no_color: true,
+        ..Options::default()
+    };
+    let result = scan(
+        &root,
+        ScanOptions { threads: 1 },
+        Arc::new(ScanProgress::new()),
+    )
+    .unwrap();
+    let mut app = App::with_result(options, result);
+    normalize(&mut app);
+    (dir, app)
+}
+
+/// Make snapshots independent of the host: replace the absolute scan root with
+/// a stable label, drop live disk information, and pin modification times.
+fn normalize(app: &mut App) {
+    app.disk = None;
+    if let Some(index) = app.index.as_mut() {
+        let _ = index
+            .conn_mut()
+            .execute("UPDATE nodes SET name = 'fixture' WHERE id = 0", []);
+        let _ = index
+            .conn_mut()
+            .execute("UPDATE nodes SET modified = 0", []);
+    }
+    if let Some(root) = app.root.as_mut() {
+        root.name = "fixture".to_string();
+        root.modified = Some(0);
+    }
+    app.message = "Scan complete.".to_string();
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    terminal.backend().to_string()
+}
+
+#[test]
+fn list_80x24() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    insta::assert_snapshot!("list_80x24", render(&mut app, 80, 24));
+}
+
+#[test]
+fn list_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    insta::assert_snapshot!("list_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn list_200x60() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    insta::assert_snapshot!("list_200x60", render(&mut app, 200, 60));
+}
+
+#[test]
+fn map_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    insta::assert_snapshot!("map_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn details_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    app.sidebar_page = 1;
+    insta::assert_snapshot!("details_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn disk_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "list".to_string();
+    app.sidebar_page = 2;
+    insta::assert_snapshot!("disk_120x40", render(&mut app, 120, 40));
+}

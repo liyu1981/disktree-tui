@@ -505,6 +505,7 @@ mod tests {
                 10,
                 None,
                 true,
+                false,
             )
             .unwrap();
         let link = children.iter().find(|node| node.name == "link").unwrap();

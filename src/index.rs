@@ -230,6 +230,7 @@ impl Index {
         limit: usize,
         filter: Option<&str>,
         include_hidden: bool,
+        reverse: bool,
     ) -> Result<Vec<Node>> {
         let (sql, values) = self.children_sql(
             parent,
@@ -240,6 +241,7 @@ impl Index {
             filter,
             include_hidden,
             false,
+            reverse,
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), row_to_node)?;
@@ -261,6 +263,7 @@ impl Index {
             filter,
             include_hidden,
             true,
+            false,
         );
         let count: i64 = self
             .conn
@@ -279,6 +282,7 @@ impl Index {
         filter: Option<&str>,
         include_hidden: bool,
         count: bool,
+        reverse: bool,
     ) -> (String, Vec<Value>) {
         let mut sql = if count {
             String::from("SELECT COUNT(*) FROM nodes WHERE parent = ?1")
@@ -299,16 +303,24 @@ impl Index {
             values.push(Value::Text(filter.to_string()));
         }
         if !count {
-            let order = match sort {
-                Sort::Name => "name COLLATE NOCASE ASC".to_string(),
-                Sort::Modified => "modified DESC, name COLLATE NOCASE ASC".to_string(),
-                Sort::Files => "files DESC, name COLLATE NOCASE ASC".to_string(),
+            let field = match sort {
+                Sort::Name => "name COLLATE NOCASE",
+                Sort::Modified => "modified",
+                Sort::Files => "files",
                 Sort::Metric => match metric {
-                    Metric::Disk => "size DESC, name COLLATE NOCASE ASC".to_string(),
-                    Metric::Apparent => "apparent DESC, name COLLATE NOCASE ASC".to_string(),
-                    Metric::Files => "files DESC, name COLLATE NOCASE ASC".to_string(),
+                    Metric::Disk => "size",
+                    Metric::Apparent => "apparent",
+                    Metric::Files => "files",
                 },
             };
+            let default_ascending = matches!(sort, Sort::Name);
+            let ascending = if reverse {
+                !default_ascending
+            } else {
+                default_ascending
+            };
+            let direction = if ascending { "ASC" } else { "DESC" };
+            let order = format!("{field} {direction}, name COLLATE NOCASE ASC");
             sql.push_str(" ORDER BY ");
             sql.push_str(&order);
             sql.push_str(" LIMIT ?");
@@ -376,8 +388,16 @@ impl Index {
             }
             let remaining = budget.saturating_sub(nodes.len());
             let limit = 64usize.min(remaining.saturating_sub(1)).max(1);
-            let children =
-                self.children_page(dir, Sort::Metric, metric, 0, limit, filter, include_hidden)?;
+            let children = self.children_page(
+                dir,
+                Sort::Metric,
+                metric,
+                0,
+                limit,
+                filter,
+                include_hidden,
+                false,
+            )?;
             let fetched_count = children.len() as u64;
             for child in &children {
                 nodes.push(TileNode {
@@ -557,18 +577,33 @@ mod tests {
             .unwrap();
         index.reduce().unwrap();
         let all = index
-            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, None, true)
+            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, None, true, false)
             .unwrap();
         assert_eq!(all.len(), 3);
         let visible = index
-            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, None, false)
+            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, None, false, false)
             .unwrap();
         assert_eq!(visible.len(), 2);
         let filtered = index
-            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, Some("alp"), false)
+            .children_page(
+                0,
+                Sort::Metric,
+                Metric::Disk,
+                0,
+                10,
+                Some("alp"),
+                false,
+                false,
+            )
             .unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "alpha");
+
+        let ascending = index
+            .children_page(0, Sort::Metric, Metric::Disk, 0, 10, None, true, true)
+            .unwrap();
+        assert_eq!(ascending.first().unwrap().name, "alpha");
+        assert_eq!(ascending.last().unwrap().name, "Beta");
     }
 
     #[test]

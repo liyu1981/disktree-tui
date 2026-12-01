@@ -35,9 +35,13 @@ fn main() -> Result<()> {
         default_hook(info);
     }));
 
-    let mut app = App::demo();
+    let mut app = App::new(options);
     let result = run(&mut terminal, &mut app, &term);
 
+    if let Some(scan) = &app.scan {
+        scan.progress.cancel();
+    }
+    let _ = app.save_state();
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::try_restore()?;
     result
@@ -45,14 +49,21 @@ fn main() -> Result<()> {
 
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App, term: &AtomicBool) -> Result<()> {
     loop {
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        app.tick();
+        if app.dirty {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            app.dirty = false;
+        }
         if app.should_quit || term.load(Ordering::Relaxed) {
             break;
         }
-        if event::poll(Duration::from_millis(50))?
-            && let Event::Key(key) = event::read()?
-        {
-            app.on_key(key);
+        if event::poll(Duration::from_millis(50))? {
+            match event::read()? {
+                Event::Key(key) => app.on_key(key),
+                Event::Mouse(mouse) => app.on_mouse(mouse),
+                Event::Resize(_, _) => app.dirty = true,
+                _ => {}
+            }
         }
     }
     Ok(())

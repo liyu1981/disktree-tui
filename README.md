@@ -9,8 +9,9 @@ a nested treemap sized by real disk usage, inspect what is large, mark items,
 review the full paths, and move them to the system Trash without leaving the
 terminal.
 
-> Status: Phase 0 (project skeleton and treemap spike). The scanner, index, and
-> full UI are implemented in the following phases. See
+> Status: Phase 2 (explorer shell and directory list). The scanner, SQLite
+> index, list/map views, filtering, sorting, and persistent state are working.
+> Treemap interaction, marks/removal, and release hardening follow. See
 > [`docs/phases.md`](docs/phases.md) for the execution plan.
 
 ## Build
@@ -22,16 +23,28 @@ cargo run
 
 Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 
-## Keys (current spike)
+## Keys
 
 | Key | Action |
 |---|---|
 | `q` / `Ctrl+C` | Quit |
 | `?` / `F1` | Help |
-| `m` | Cycle metric |
-| `1` / `2` / `3` | Map depth |
+| `v` | Toggle map / list |
 | `↑` / `↓` / `j` / `k` | Move selection |
-| `+` / `-` | Adjust cell aspect |
+| `PgUp` / `PgDn` | Page |
+| `g` / `G` | First / last |
+| `Enter` | Open folder |
+| `Backspace` | Parent folder |
+| `Alt+←` / `Alt+→` | History back / forward |
+| `Tab` / `Shift+Tab` | Cycle sidebar page |
+| `m` | Cycle metric (disk / apparent / files) |
+| `s` / `S` | Sort / reverse |
+| `H` | Toggle hidden files |
+| `1` / `2` / `3` | Map depth |
+| `/` | Filter direct children |
+| `p` / `Ctrl+L` | Scan another path |
+| `Ctrl+R` | Rescan root |
+| `Esc` | Cancel scan / clear filter |
 
 ## Documentation
 
