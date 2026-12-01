@@ -106,6 +106,21 @@ click and nothing leaks through to the view underneath.
 Mouse capture is on by default. Shift+drag still selects text in most terminals; `--no-mouse`
 disables capture entirely and leaves the app fully usable.
 
+### Reading the map
+
+Every tile is a flat card rather than a nested box:
+
+- the card's top row is a thin **trim** line in a lighter tint of its fill;
+- the bold name sits under the trim, with the active metric right-aligned when it fits;
+- leaves add one dimmed `category · N files` line, containers spend their body on their children;
+- containers are darkened so the cards they hold stand out, and a nested card's trim row floats on
+  the parent's surface, which keeps deep maps readable without stacking borders;
+- side-by-side tiles keep a one-cell gutter.
+
+The selected tile is brightened and its trim turns accent-colored; a marked tile gets an amber trim
+and a `✓` prefix. `--ascii` draws the trim with `_`. The legend on the bottom row maps colors to
+size bands; `c` switches to category colors instead.
+
 ## 3. Safety model
 
 Removal is review-first and deliberately hard to trigger by accident.

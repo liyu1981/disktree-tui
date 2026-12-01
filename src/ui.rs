@@ -374,12 +374,6 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
         }
     }
     if !tiles.is_empty() {
-        // Only the outermost row of tiles draws frames. Deeper tiles are labelled inside their
-        // parent's frame, which avoids stacking box borders inside each other.
-        // Only tiles without children draw a frame; a parent's frame would otherwise sit one row
-        // above its children and read as a stray line.
-        let mut grid = treemap::BorderGrid::new(inner);
-        let single = tiles.len() == 1;
         let has_children = |tile: &treemap::Tile| {
             tiles.iter().any(|other| {
                 other.depth > tile.depth
@@ -388,107 +382,136 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
                     && other.rect.y < tile.rect.y + tile.rect.height
             })
         };
-        for tile in &tiles {
+
+        // Every cell is owned by the last (deepest) tile that covers it, so children paint over
+        // the container that holds them. One flat `w * h` map, `NO_OWNER` where nothing is drawn.
+        const NO_OWNER: usize = usize::MAX;
+        let cols = inner.width as usize;
+        let mut owners = vec![NO_OWNER; cols * inner.height as usize];
+        let cell_index = |x: u16, y: u16| {
+            ((y - inner.y) as usize)
+                .checked_mul(cols)
+                .map(|row| row + (x - inner.x) as usize)
+        };
+        for (index, tile) in tiles.iter().enumerate() {
             let clip = clip_rect(tile.rect, inner);
-            // A 2-row tile only fits a frame; it cannot hold a label, so leave it unframed and
-            // let the label sit directly in the cell.
-            if !single && clip.width >= 2 && clip.height >= 3 {
-                grid.outline(clip);
+            for y in clip.y..clip.bottom() {
+                for x in clip.x..clip.right() {
+                    if let Some(cell) = cell_index(x, y).and_then(|cell| owners.get_mut(cell)) {
+                        *cell = index;
+                    }
+                }
             }
         }
-        // Fills first, deepest last so children win over their parent's color.
-        let rows = inner.height as usize;
-        let mut fills = vec![vec![Fill::Background; inner.width as usize]; rows];
-        for tile in &tiles {
-            let clip = clip_rect(tile.rect, inner);
+        let owner_at = |owners: &[usize], x: u16, y: u16| {
+            cell_index(x, y)
+                .and_then(|cell| owners.get(cell))
+                .copied()
+                .filter(|owner| *owner != NO_OWNER)
+        };
+
+        // Side-by-side neighbours keep one cell of breathing room; stacked cards are already
+        // separated by their own trim row, which floats on the surface behind them.
+        let sibling_right = |tile: &treemap::Tile| {
+            tiles.iter().any(|other| {
+                other.depth == tile.depth
+                    && other.rect.x == tile.rect.right()
+                    && other.rect.y < tile.rect.bottom()
+                    && other.rect.bottom() > tile.rect.y
+            })
+        };
+        let cards: Vec<Rect> = tiles
+            .iter()
+            .map(|tile| {
+                let mut card = clip_rect(tile.rect, inner);
+                if card.width > 3 && sibling_right(tile) {
+                    card.width -= 1;
+                }
+                card
+            })
+            .collect();
+
+        // Card fills. Containers recede so the cards they hold read as the foreground.
+        let fills: Vec<Color> = tiles
+            .iter()
+            .map(|tile| {
+                let Some(node) = app.map_nodes.get(tile.index) else {
+                    return theme.bg;
+                };
+                let base = tile_color(&theme, app, node);
+                if has_children(tile) {
+                    blend(base, theme.bg, 0.45)
+                } else {
+                    base
+                }
+            })
+            .collect();
+        // A card's trim line is drawn on the surface behind it: the parent container's fill, or
+        // the map background for top-level tiles. That is what makes a stack of cards read as
+        // separate objects rather than one panel split by lines.
+        let surface = |node: &crate::treemap::TileNode| -> Option<Color> {
+            let parent = node.parent.filter(|parent| *parent != app.current)?;
+            let index = tiles.iter().position(|tile| tile.id == parent)?;
+            Some(fills[index])
+        };
+
+        // Fills and top trim first. The trim is a thin, brighter line under the card's top edge,
+        // the way a flat button catches the light.
+        let trim_glyph = if app.options.ascii { '_' } else { '▁' };
+        let buf = frame.buffer_mut();
+        for (index, tile) in tiles.iter().enumerate() {
             let Some(node) = app.map_nodes.get(tile.index) else {
                 continue;
             };
-            let fill = tile_style(&theme, app, node);
-            for y in clip.y..clip.bottom() {
-                for x in clip.x..clip.right() {
-                    let row = (y - inner.y) as usize;
-                    let col = (x - inner.x) as usize;
-                    if let Some(cell) = fills.get_mut(row).and_then(|row| row.get_mut(col)) {
-                        *cell = fill;
+            let card = cards[index];
+            if card.width == 0 || card.height == 0 {
+                continue;
+            }
+            let bg = fills[index];
+            let trim = if app.selection == tile.id && tile.id >= 0 {
+                theme.accent
+            } else if node.id >= 0 && app.marks.contains_node(node.id) {
+                theme.amber
+            } else {
+                trim_on(bg)
+            };
+            let behind = surface(node).unwrap_or(theme.bg);
+            for y in card.y..card.bottom() {
+                for x in card.x..card.right() {
+                    if owner_at(&owners, x, y) != Some(index) {
+                        continue;
+                    }
+                    let cell = &mut buf[(x, y)];
+                    if y == card.y {
+                        cell.set_char(trim_glyph)
+                            .set_style(Style::default().fg(trim).bg(behind));
+                    } else {
+                        cell.set_style(Style::default().fg(Theme::text_on(bg)).bg(bg));
                     }
                 }
             }
         }
 
-        let glyphs = if app.options.ascii {
-            treemap::BorderGlyphs::ascii()
-        } else {
-            treemap::BorderGlyphs::unicode()
-        };
-        let selected = tiles.iter().rev().find(|tile| tile.id == app.selection);
-        let selected_grid = selected.and_then(|tile| {
-            let clip = clip_rect(tile.rect, inner);
-            if clip.width >= 2 && clip.height >= 2 {
-                let mut sel = treemap::BorderGrid::new(inner);
-                sel.outline(clip);
-                Some(sel)
-            } else {
-                None
-            }
-        });
-
-        let buf = frame.buffer_mut();
-        for (row, fill_row) in fills.iter().enumerate() {
-            for (col, fill) in fill_row.iter().enumerate() {
-                let style = match fill {
-                    Fill::Background => Style::default().fg(theme.text),
-                    Fill::Tile(bg) => Style::default().fg(Theme::text_on(*bg)).bg(*bg),
-                };
-                buf[(inner.x + col as u16, inner.y + row as u16)].set_style(style);
-            }
-        }
-        for (x, y, edges) in grid.cells() {
-            if let Some(glyph) = glyphs.glyph(edges) {
-                buf[(x, y)]
-                    .set_char(glyph)
-                    .set_style(Style::default().fg(theme.line));
-            }
-        }
-        if let Some(sel) = &selected_grid {
-            for (x, y, edges) in sel.cells() {
-                if let Some(glyph) = glyphs.glyph(edges) {
-                    buf[(x, y)]
-                        .set_char(glyph)
-                        .set_style(Style::default().fg(theme.accent));
-                }
-            }
-        }
-
-        // Labels last, parents first so children can draw over their container's label band.
-        let mut ordered: Vec<&treemap::Tile> = tiles.iter().collect();
-        ordered.sort_by_key(|tile| tile.depth);
-        for tile in ordered {
+        // Labels last, parents first so children can draw over their container's header.
+        let mut ordered: Vec<(usize, &treemap::Tile)> = tiles.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, tile)| tile.depth);
+        for (index, tile) in ordered {
             let Some(node) = app.map_nodes.get(tile.index) else {
                 continue;
             };
-            let clip = clip_rect(tile.rect, inner);
-            // Framed tiles label inside their border; unframed ones fill the cell.
-            let inner_rect = if clip.width >= 2 && clip.height >= 3 {
-                inset(clip)
-            } else {
-                clip
-            };
-            if inner_rect.width < 3 || inner_rect.height < 1 {
+            let card = cards[index];
+            // Row 0 carries the trim, so the name starts on the row below it.
+            let label_y = card.y + 1;
+            if card.width < 3 || label_y >= card.bottom() {
                 continue;
             }
-            let bg = match tile_style(&theme, app, node) {
-                Fill::Tile(color) => color,
-                Fill::Background => theme.panel,
-            };
-            let fg = Theme::text_on(bg);
-            let is_selected = app.selection == tile.id && tile.id >= 0;
-            let marked = node.id >= 0 && app.marks.contains_node(node.id);
-            let mut style = Style::default().fg(fg).bg(bg);
-            if is_selected {
-                style = style.add_modifier(Modifier::BOLD);
+            if owner_at(&owners, card.x, label_y) != Some(index) {
+                continue;
             }
-            let mut y = inner_rect.y;
+            let bg = fills[index];
+            let fg = Theme::text_on(bg);
+            let dim = blend(fg, bg, 0.38);
+            let marked = node.id >= 0 && app.marks.contains_node(node.id);
             let name = if node.aggregate {
                 format!("▒ {} more", node.name)
             } else if marked {
@@ -496,57 +519,73 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 node.name.clone()
             };
+            let value = if app.state.metric == Metric::Files {
+                format!("{} files", format_count(node.files))
+            } else {
+                format_bytes(node.metric_value(app.state.metric))
+            };
+            let width = card.width as usize;
+            // One cell of padding keeps text off the card edge wherever there is room for it.
+            let pad = usize::from(width >= 8);
+            let text_w = width.saturating_sub(pad * 2);
+            let value_w = value.width();
+            // The metric rides the name row when it does not crowd the name out.
+            let show_value = !node.aggregate && text_w >= value_w + 5;
+            let name_w = if show_value {
+                text_w - value_w - 1
+            } else {
+                text_w
+            };
+            let name_style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
             buf.set_stringn(
-                inner_rect.x,
-                y,
-                truncate(&name, inner_rect.width as usize),
-                inner_rect.width as usize,
-                style,
+                card.x + pad as u16,
+                label_y,
+                truncate(&name, name_w),
+                name_w,
+                name_style,
             );
-            // Containers only reserve their label band; children fill the body.
+            if show_value {
+                buf.set_stringn(
+                    card.x + (pad + text_w - value_w) as u16,
+                    label_y,
+                    &value,
+                    value_w,
+                    Style::default().fg(fg).bg(bg),
+                );
+            }
+            // Containers only reserve their header; children fill the body.
             if has_children(tile) {
                 continue;
             }
-            y += 1;
-            if inner_rect.height >= 2 && y < inner_rect.bottom() && inner_rect.width >= 8 {
-                let value = if app.state.metric == Metric::Files {
-                    format!("{} files", format_count(node.files))
-                } else {
-                    format_bytes(node.metric_value(app.state.metric))
-                };
-                buf.set_stringn(
-                    inner_rect.x,
-                    y,
-                    truncate(&value, inner_rect.width as usize),
-                    inner_rect.width as usize,
-                    Style::default().fg(fg).bg(bg),
-                );
-                y += 1;
+            let body_y = label_y + 1;
+            if card.height < 3 || body_y >= card.bottom() || text_w < 10 {
+                continue;
             }
-            if inner_rect.height >= 3 && y < inner_rect.bottom() && inner_rect.width >= 18 {
-                let extra = if node.aggregate {
-                    "aggregate · not markable".to_string()
-                } else if marked {
-                    format!(
-                        "MARKED · {} · {} files",
-                        node.category.label(),
-                        format_count(node.files)
-                    )
-                } else {
-                    format!(
-                        "{} · {} files",
-                        node.category.label(),
-                        format_count(node.files)
-                    )
-                };
-                buf.set_stringn(
-                    inner_rect.x,
-                    y,
-                    truncate(&extra, inner_rect.width as usize),
-                    inner_rect.width as usize,
-                    Style::default().fg(fg).bg(bg),
-                );
+            if owner_at(&owners, card.x, body_y) != Some(index) {
+                continue;
             }
+            let extra = if node.aggregate {
+                "not markable".to_string()
+            } else if marked {
+                format!(
+                    "MARKED · {} · {} files",
+                    node.category.label(),
+                    format_count(node.files)
+                )
+            } else {
+                format!(
+                    "{} · {} files",
+                    node.category.label(),
+                    format_count(node.files)
+                )
+            };
+            buf.set_stringn(
+                card.x + pad as u16,
+                body_y,
+                truncate(&extra, text_w),
+                text_w,
+                Style::default().fg(dim).bg(bg),
+            );
         }
     }
 
@@ -598,23 +637,22 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-/// A tile fill: either the map background or a solid tile color.
-#[derive(Clone, Copy)]
-enum Fill {
-    Background,
-    Tile(Color),
-}
-
-fn tile_style(theme: &Theme, app: &App, node: &crate::treemap::TileNode) -> Fill {
+/// A tile's solid color: flat fill, no per-cell decoration.
+fn tile_color(theme: &Theme, app: &App, node: &crate::treemap::TileNode) -> Color {
     if node.aggregate {
-        return Fill::Tile(theme.panel_alt);
+        return theme.panel_alt;
     }
     let base = Theme::tile_color(app.state.color_mode, node, app.state.metric);
     if app.selection == node.id && node.id >= 0 {
-        Fill::Tile(blend(base, theme.accent, 0.28))
+        blend(base, theme.accent, 0.34)
     } else {
-        Fill::Tile(base)
+        base
     }
+}
+
+/// The thin highlight along a card's top edge: the fill lifted toward white.
+fn trim_on(bg: Color) -> Color {
+    blend(bg, Color::Rgb(255, 255, 255), 0.28)
 }
 
 fn clip_rect(rect: Rect, area: Rect) -> Rect {
@@ -627,15 +665,6 @@ fn clip_rect(rect: Rect, area: Rect) -> Rect {
         y: y0,
         width: x1.saturating_sub(x0),
         height: y1.saturating_sub(y0),
-    }
-}
-
-fn inset(rect: Rect) -> Rect {
-    Rect {
-        x: rect.x.saturating_add(1),
-        y: rect.y.saturating_add(1),
-        width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(2),
     }
 }
 

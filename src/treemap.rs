@@ -82,10 +82,13 @@ pub fn layout(
     tiles
 }
 
-/// Reserve a label row for a directory tile that will contain children.
+/// Rows a container reserves for its own header: the top trim line and the name row.
+pub const LABEL_BAND: u16 = 2;
+
+/// Reserve header rows for a directory tile that will contain children.
 pub fn label_band(rect: Rect) -> u16 {
-    if rect.height >= 6 && rect.width >= MIN_TILE_W + 2 {
-        1
+    if rect.width >= MIN_TILE_W + 2 && rect.height > LABEL_BAND + MIN_TILE_H {
+        LABEL_BAND
     } else {
         0
     }
@@ -184,12 +187,13 @@ fn layout_dir(
         if !node.kind.is_dir() || node.aggregate || depth >= max_depth {
             continue;
         }
-        // Only descend when the frame and a label row leave usable room.
-        if rect.height < 4 || rect.width < MIN_TILE_W + 2 {
+        // Only descend when the header and a usable body fit inside the card.
+        if rect.height < LABEL_BAND + MIN_TILE_H + 1 || rect.width < MIN_TILE_W + 2 {
             continue;
         }
-        // Children live inside the container: one row for its label band, and one column of
-        // breathing room on each side so their own outlines never sit on the parent's frame.
+        // Children live inside the container: the header band on top, one column of breathing
+        // room on each side, and one row underneath so their own trim never touches the parent's
+        // edge.
         let band = label_band(rect);
         let inner = Rect {
             x: rect.x.saturating_add(1),
@@ -453,293 +457,9 @@ pub fn hit(tiles: &[Tile], x: u16, y: u16) -> Option<Tile> {
         .copied()
 }
 
-// ---------------------------------------------------------------------------
-// Fused border rendering
-// ---------------------------------------------------------------------------
-
-// Edge bit constants are written inline as literals; keeping them as `u8` constants produced
-// self-referential reads under this toolchain (a bit-OR with a constant lost its bit).
-// 1 = north, 2 = south, 4 = east, 8 = west.
-
-/// Box-drawing glyphs for a fused border grid. ASCII mode replaces them with `+ - |`.
-#[derive(Clone, Copy, Debug)]
-pub struct BorderGlyphs {
-    pub ascii: bool,
-}
-
-impl BorderGlyphs {
-    pub fn unicode() -> Self {
-        Self { ascii: false }
-    }
-
-    pub fn ascii() -> Self {
-        Self { ascii: true }
-    }
-
-    /// Resolve an edge set to a glyph. `None` means "no border in this cell".
-    pub fn glyph(&self, edges: u8) -> Option<char> {
-        if edges == 0 || edges > 0b1111 {
-            return None;
-        }
-        let table = if self.ascii {
-            ASCII_TABLE
-        } else {
-            UNICODE_TABLE
-        };
-        // Indexing a fixed table keeps the mapping data-driven and free of or-pattern pitfalls
-        // (`N | S` in a `match` arm is a binding pattern, not a bitwise expression).
-        let glyph = table[edges as usize];
-        if glyph == ' ' { None } else { Some(glyph) }
-    }
-}
-
-/// Glyph for each edge bitmask. Bit 1 = a border on the cell's north side, 2 = south, 4 = east
-/// (right), 8 = west (left).
-///
-/// North/south edges are parts of horizontal lines; east/west edges are parts of vertical lines.
-/// Corners and junctions combine them: north + west is `┌`, north + east is `┐`, and so on.
-const UNICODE_TABLE: [char; 16] = [
-    ' ', // 0000
-    '─', // 0001 N
-    '─', // 0010 S
-    '─', // 0011 N,S
-    '│', // 0100 E
-    '┐', // 0101 N,E
-    '┘', // 0110 S,E
-    '┤', // 0111 N,S,E
-    '│', // 1000 W
-    '┌', // 1001 N,W
-    '└', // 1010 S,W
-    '├', // 1011 N,S,W
-    '│', // 1100 E,W
-    '┬', // 1101 N,E,W
-    '┴', // 1110 S,E,W
-    '┼', // 1111 N,S,E,W
-];
-
-const ASCII_TABLE: [char; 16] = [
-    ' ', // none
-    '-', // N
-    '-', // S
-    '-', // N,S
-    '|', // E
-    '+', // N,E
-    '+', // S,E
-    '+', // N,S,E
-    '|', // W
-    '+', // N,W
-    '+', // S,W
-    '+', // N,S,W
-    '|', // E,W
-    '+', // N,E,W
-    '+', // S,E,W
-    '+', // N,S,E,W
-];
-
-/// A border grid for a rectangle of terminal cells. Tiles set their edges; shared edges unify into
-/// `┬ ┴ ├ ┤ ┼` so rectangles join instead of drawing double lines.
-#[derive(Clone, Debug)]
-pub struct BorderGrid {
-    origin: Rect,
-    cells: Vec<u8>,
-}
-
-impl BorderGrid {
-    pub fn new(area: Rect) -> Self {
-        Self {
-            origin: area,
-            cells: vec![0; area.width as usize * area.height as usize],
-        }
-    }
-
-    fn index(&self, x: u16, y: u16) -> Option<usize> {
-        if x < self.origin.x
-            || y < self.origin.y
-            || x >= self.origin.x + self.origin.width
-            || y >= self.origin.y + self.origin.height
-        {
-            return None;
-        }
-        Some(
-            (y - self.origin.y) as usize * self.origin.width as usize
-                + (x - self.origin.x) as usize,
-        )
-    }
-
-    #[inline(never)]
-    pub fn set(&mut self, x: u16, y: u16, edges: u8) {
-        if let Some(index) = self.index(x, y) {
-            self.cells[index] |= edges;
-        }
-    }
-
-    #[inline(never)]
-    pub fn get(&self, x: u16, y: u16) -> u8 {
-        self.index(x, y).map(|index| self.cells[index]).unwrap_or(0)
-    }
-
-    /// Outline a rectangle, only on rows/columns inside the grid.
-    #[inline(never)]
-    pub fn outline(&mut self, rect: Rect) {
-        if rect.width == 0 || rect.height == 0 {
-            return;
-        }
-        let left = rect.x;
-        let top = rect.y;
-        let right = left + rect.width - 1;
-        let bottom = top + rect.height - 1;
-        for x in left..=right {
-            self.set(x, top, 1); // north
-        }
-        for x in left..=right {
-            self.set(x, bottom, 2); // south
-        }
-        for y in top..=bottom {
-            self.set(left, y, 8); // west
-        }
-        for y in top..=bottom {
-            self.set(right, y, 4); // east
-        }
-    }
-
-    /// Remove the north edge of the given span (used so nested tiles share their parent's frame).
-    pub fn clear_north(&mut self, rect: Rect) {
-        let right = rect.x.saturating_add(rect.width).saturating_sub(1);
-        for x in rect.x..=right {
-            if let Some(index) = self.index(x, rect.y) {
-                self.cells[index] &= !1;
-            }
-        }
-    }
-
-    pub fn cells(&self) -> impl Iterator<Item = (u16, u16, u8)> + '_ {
-        let origin = self.origin;
-        self.cells
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, edges)| {
-                if *edges == 0 {
-                    return None;
-                }
-                let x = origin.x + (index % origin.width as usize) as u16;
-                let y = origin.y + (index / origin.width as usize) as u16;
-                Some((x, y, *edges))
-            })
-    }
-}
-
-/// Draw one tile's outline as a rectangle outline with a mandatory `min_w × min_h` footprint.
-pub fn tile_outline(grid: &mut BorderGrid, rect: Rect) {
-    grid.outline(rect);
-}
-
 #[cfg(test)]
-mod border_tests {
+mod layout_tests {
     use super::*;
-
-    #[test]
-    fn glyph_table_matches_edge_semantics() {
-        let g = BorderGlyphs::unicode();
-        // North/south edges are parts of horizontal lines.
-        assert_eq!(g.glyph(0b0001), Some('─'));
-        assert_eq!(g.glyph(0b0010), Some('─'));
-        // East/west edges are parts of vertical lines.
-        assert_eq!(g.glyph(0b0100), Some('│'));
-        assert_eq!(g.glyph(0b1000), Some('│'));
-        // Corners and junctions.
-        assert_eq!(g.glyph(0b0101), Some('┐'), "N+E");
-        assert_eq!(g.glyph(0b0110), Some('┘'), "S+E");
-        assert_eq!(g.glyph(0b1001), Some('┌'), "N+W");
-        assert_eq!(g.glyph(0b1010), Some('└'), "S+W");
-        assert_eq!(g.glyph(0b0111), Some('┤'), "N+S+E");
-        assert_eq!(g.glyph(0b1011), Some('├'), "N+S+W");
-        assert_eq!(g.glyph(0b1101), Some('┬'), "N+E+W");
-        assert_eq!(g.glyph(0b1110), Some('┴'), "S+E+W");
-        assert_eq!(g.glyph(0b1111), Some('┼'));
-        assert_eq!(g.glyph(0), None);
-    }
-
-    #[test]
-    fn outline_draws_a_rectangle() {
-        let mut grid = BorderGrid::new(Rect {
-            x: 0,
-            y: 0,
-            width: 6,
-            height: 4,
-        });
-        grid.outline(Rect {
-            x: 0,
-            y: 0,
-            width: 6,
-            height: 4,
-        });
-        let g = BorderGlyphs::unicode();
-        let rows: Vec<String> = (0..4)
-            .map(|y| {
-                (0..6)
-                    .map(|x| g.glyph(grid.get(x, y)).unwrap_or('.'))
-                    .collect()
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            vec!["┌────┐", "│....│", "│....│", "└────┘"]
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn adjacent_tiles_fuse_instead_of_doubling() {
-        let mut grid = BorderGrid::new(Rect {
-            x: 0,
-            y: 0,
-            width: 8,
-            height: 4,
-        });
-        grid.outline(Rect {
-            x: 0,
-            y: 0,
-            width: 4,
-            height: 4,
-        });
-        grid.outline(Rect {
-            x: 4,
-            y: 0,
-            width: 4,
-            height: 4,
-        });
-        let g = BorderGlyphs::unicode();
-        let rows: Vec<String> = (0..4)
-            .map(|y| {
-                (0..8)
-                    .map(|x| g.glyph(grid.get(x, y)).unwrap_or('.'))
-                    .collect()
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            vec!["┌──┐┌──┐", "│..││..│", "│..││..│", "└──┘└──┘"]
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        );
-        // Corners are never dropped: each tile keeps its own four corners.
-        assert_eq!(g.glyph(grid.get(3, 0)), Some('┐'));
-        assert_eq!(g.glyph(grid.get(4, 0)), Some('┌'));
-    }
-
-    #[test]
-    fn ascii_glyphs() {
-        let g = BorderGlyphs::ascii();
-        assert_eq!(g.glyph(0b0001), Some('-'));
-        assert_eq!(g.glyph(0b0100), Some('|'));
-        assert_eq!(g.glyph(0b1000), Some('|'));
-        assert_eq!(g.glyph(0b1111), Some('+'));
-        assert_eq!(g.glyph(0b0110), Some('+'));
-        assert_eq!(g.glyph(0), None);
-    }
 
     #[test]
     fn layout_covers_area_without_overlap() {

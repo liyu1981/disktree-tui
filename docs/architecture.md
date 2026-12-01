@@ -579,7 +579,8 @@ Implement the standard Bruls et al. algorithm with these adjustments:
    the tiles, and for any below the threshold, remove and add to the parent’s aggregate area. Do not
    re-layout repeatedly; one pass is enough.
 6. **Nested:** for each directory tile with `depth < requested`, recurse into its children with its
-   rect (inset by 1 for the parent border, if drawn). Stop when the rect is too small.
+   rect (inside the two-row header, inset by one column on each side and one row at the bottom).
+   Stop when the rect is too small for the header plus a readable body.
 7. **Aggregate:** if a directory has more children than the preview includes, add an aggregate tile
    with the remainder’s totals and a hatch style.
 
@@ -598,36 +599,33 @@ Do not round each tile independently; that creates gaps/overlaps. Instead:
 - Clamp to the area; ensure `x1 > x0` and `y1 > y0` (minimum 1 cell) for tiles that survive.
 - After conversion, tiles may be 0-width due to rounding; merge them into the aggregate.
 
-### 5.4 Fused borders
+### 5.4 Flat cards
 
-Rendering order:
+Tiles are drawn as flat, solid cards with a thin highlight along their top edge rather than as
+nested box frames. Rendering order:
 
-1. **Fills:** for each tile, fill its rect with the tile’s background color. Draw parent fills before
-   children so children overwrite.
-2. **Border grid:** a `Vec<BorderCell>` of size `area.width * area.height`, storing which edges are
-   present (`N`, `S`, `E`, `W`) and the color. For each tile, set the four edges on the grid.
-3. **Resolve glyphs:** for each cell, map the edge set (bit 1 = north, 2 = south, 4 = east,
-   8 = west) to a box-drawing character from a fixed 16-entry lookup table:
-   - north/south edges are parts of *horizontal* lines (`N`, `S`, `N|S` → `─`);
-   - east/west edges are parts of *vertical* lines (`E`, `W`, `E|W` → `│`);
-   - corners: `N|W` → `┌`, `N|E` → `┐`, `S|W` → `└`, `S|E` → `┘`;
-   - junctions: `N|S|W` → `├`, `N|S|E` → `┤`, `N|E|W` → `┬`, `S|E|W` → `┴`, all four → `┼`;
-   - single edges reuse the straight glyph of their axis; empty → no border.
+1. **Ownership:** every cell is owned by the last (deepest) tile that covers it, so a child paints
+   over the container that holds it. Nothing is drawn outside the cell's owner.
+2. **Fills:** for each tile, fill its rect with the tile's color. Containers are darkened toward the
+   background so the cards they hold read as the foreground; the selected tile is blended toward the
+   accent.
+3. **Gutters:** side-by-side tiles at the same depth leave one cell of breathing room on the left
+   tile's right edge, so neighbours never merge into one block. Stacked cards need no gutter: each
+   card's trim row already separates it from the card above.
+4. **Trim:** the card's first row carries a lower-eighth block (`▁`, `_` in ASCII mode) in a lighter
+   tint of the fill. That row is painted on the surface *behind* the card — the parent container's
+   fill, or the map background for top-level tiles — which is what makes a stack of cards read as
+   separate objects. Selected tiles use the accent for the trim and marked tiles use amber.
+5. **Nesting:** a container reserves a two-row header (trim and name) and insets its children by one
+   column on each side and one row at the bottom, so children sit inside it with padding.
+6. **Text:** labels are drawn after every fill, parent-first. The name is bold on the row below the
+   trim with the active metric right-aligned on the same row when it fits, followed by one dimmed
+   `category · N files` line for leaves. Clip with `unicode-width`; never overwrite a cell that
+   another tile owns.
+7. **Selection** never depends on color alone: the selected tile is brightened, its trim turns
+   accent-colored, and its name is bold.
 
-   Implementation note: the mapping lives in a table, not a `match`. In Rust, an arm written as
-   `N | S` is an *or-pattern of two bindings*, not a bitwise expression — it matches every value and
-   silently swallows the later arms. Use numeric literals or a table.
-4. **Nesting:** a tile that has children reserves one row for its label band and insets its children
-   by one column so their frames never sit on the parent's frame. Tiles shorter than three rows
-   cannot hold a label inside a frame, so they are drawn as filled cells with a direct label.
-5. **Degenerate cases:** a directory with a single child is drawn without a frame so its label
-   occupies the whole tile instead of being squeezed between two borders.
-6. **Text:** draw labels after every border, parent-first, inside the tile's inner rect (inset by 1
-   where a frame exists). Clip with `unicode-width`. Never overwrite a border cell with text.
-7. **Selection:** draw the selected tile's border last in accent, so it wins over shared edges.
-   Selection is also marked by bold labels, so it never depends on color alone.
-
-ASCII mode replaces the glyph table with `+ - |`.
+ASCII mode replaces the trim glyph with `_`.
 
 ### 5.5 Camera (zoom/pan)
 
@@ -654,13 +652,14 @@ pub struct Camera { pub zoom: f32, pub pan: (f32, f32) } // pan in square units
 
 ### 5.7 Labeling
 
-- Compute inner rect: `rect` inset by 1 on each side if the tile has a border.
-- Row 1: name, truncated with `…`.
-- Row 2: size, if `inner.height >= 2 && inner.width >= 8`.
-- Row 3: `kind · N files`, if `inner.height >= 3 && inner.width >= 18`.
-- Marked: prepend `✓ ` to the name; if width < 10, use `✓` alone.
-- Aggregate: `▒ N more items` centered.
-- Text color: luminance-based black/white; marked text amber; selected text bold.
+- Row 0 of a card is the trim line; the label row is the row below it.
+- Row 1: bold name, truncated with `…`, with the metric right-aligned (`N MB`, `N files`) when the
+  card is at least `name + metric + 5` cells wide. One cell of padding on each side when width ≥ 8.
+- Row 2: `category · N files`, dimmed toward the fill, if the tile has no children, is at least 3
+  rows tall and 10 cells wide.
+- Marked: prepend `✓ ` to the name; tiles without room simply omit the marker.
+- Aggregate: `▒ N more` as the name, with `not markable` as the second line.
+- Text color: luminance-based black/white. Selected tiles are brightened and get an accent trim.
 
 ### 5.8 Rendering performance
 
@@ -1054,7 +1053,7 @@ fn fixture() -> TempDir {
 | SQLite `OFFSET` slow on huge dirs | Bounded windows + keyset pagination fallback |
 | Unicode filter function slow | Debounce, limit to large dirs, optional normalized column |
 | Reverse-id reduction memory | `pending` holds only frontier directories; benchmark 1M entries |
-| Treemap border grid cost | Grid is `w*h` (≤ 200×60 = 12k cells); negligible |
+| Treemap ownership grid cost | Grid is `w*h` (≤ 200×60 = 12k cells); negligible |
 | Camera + text clipping bugs | Property tests for hit testing; snapshot tests |
 | Trash crate behavior differences | Integration tests with temp XDG; clear errors; no silent fallback |
 | Signal handling on macOS | `signal-hook` flag; PTY test; manual QA |
