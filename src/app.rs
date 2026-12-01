@@ -705,6 +705,10 @@ impl App {
                 self.refresh_view(self.last_list_height);
                 self.message = format!("Metric: {}", self.state.metric.label());
             }
+            KeyCode::Char('c') => {
+                self.state.color_mode = self.state.color_mode.next();
+                self.message = format!("Color mode: {}", self.state.color_mode.label());
+            }
             KeyCode::Char('H') => {
                 self.state.hidden = !self.state.hidden;
                 self.selected_index = 0;
@@ -1099,7 +1103,7 @@ impl App {
                 Ok(identity) => identity,
                 Err(error) => {
                     self.message =
-                        format!("Selection changed since scan. Rescan before removing. ({error})");
+                        format!("Selection changed since scan. Press Ctrl+R to rescan. ({error})");
                     self.review = Some(review);
                     self.dirty = true;
                     return;
@@ -1116,7 +1120,7 @@ impl App {
         }
         if let Err(error) = remove::validate(&root, root_device, &items, mode) {
             self.message =
-                format!("Selection changed since scan. Rescan before removing. ({error})");
+                format!("Selection changed since scan. Press Ctrl+R to rescan. ({error})");
             let mut review = review;
             review.error = Some(error.to_string());
             self.review = Some(review);
@@ -1566,14 +1570,16 @@ fn theme_for(options: &Options, state: &PersistentState) -> Theme {
     if options.no_color || std::env::var_os("NO_COLOR").is_some() {
         return Theme::mono();
     }
-    match options.theme.as_str() {
+    let name = if options.theme == "disktree" {
+        state.theme.as_str()
+    } else {
+        options.theme.as_str()
+    };
+    match name {
         "ansi" => Theme::ansi(),
         "mono" => Theme::mono(),
-        _ => match state.theme.as_str() {
-            "ansi" => Theme::ansi(),
-            "mono" => Theme::mono(),
-            _ => Theme::dark(),
-        },
+        "light" => Theme::light(),
+        _ => Theme::dark(),
     }
 }
 

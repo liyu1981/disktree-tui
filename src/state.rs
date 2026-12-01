@@ -6,6 +6,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Metric, Sort};
 
+/// How treemap tiles and list markers are colored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    /// Color by the active metric's weight (default).
+    #[default]
+    Size,
+    /// Color by the path/extension category (code, caches, builds, media, ...).
+    Kind,
+}
+
+impl ColorMode {
+    pub fn next(self) -> Self {
+        match self {
+            ColorMode::Size => ColorMode::Kind,
+            ColorMode::Kind => ColorMode::Size,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorMode::Size => "size",
+            ColorMode::Kind => "kind",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistentState {
@@ -17,7 +44,7 @@ pub struct PersistentState {
     pub sort: Sort,
     pub reverse: bool,
     pub theme: String,
-    pub color_mode: String,
+    pub color_mode: ColorMode,
     pub view: String,
     pub sidebar_width: u16,
     pub mouse: bool,
@@ -37,7 +64,7 @@ impl Default for PersistentState {
             sort: Sort::Metric,
             reverse: false,
             theme: "disktree".to_string(),
-            color_mode: "size".to_string(),
+            color_mode: ColorMode::Size,
             view: "map".to_string(),
             sidebar_width: 36,
             mouse: true,

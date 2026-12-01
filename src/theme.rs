@@ -1,6 +1,8 @@
 use ratatui::style::Color;
 
-use crate::model::{Category, NodeKind};
+use crate::model::{Category, Metric, NodeKind};
+
+use crate::state::ColorMode;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -39,6 +41,24 @@ impl Theme {
             danger: Color::Rgb(255, 107, 107),
             info: Color::Rgb(114, 164, 182),
             selection_bg: Color::Rgb(27, 42, 32),
+        }
+    }
+
+    /// Light terminal background: dark text, saturated accents.
+    pub fn light() -> Self {
+        Self {
+            bg: Color::Rgb(250, 250, 252),
+            panel: Color::Rgb(240, 240, 245),
+            panel_alt: Color::Rgb(232, 232, 238),
+            line: Color::Rgb(198, 198, 208),
+            text: Color::Rgb(24, 24, 28),
+            muted: Color::Rgb(104, 104, 116),
+            accent: Color::Rgb(23, 138, 74),
+            accent_dim: Color::Rgb(120, 196, 154),
+            amber: Color::Rgb(178, 110, 0),
+            danger: Color::Rgb(190, 34, 34),
+            info: Color::Rgb(50, 106, 140),
+            selection_bg: Color::Rgb(220, 238, 226),
         }
     }
 
@@ -123,6 +143,21 @@ impl Theme {
             NodeKind::File => Color::Rgb(237, 237, 240),
             NodeKind::Symlink => Color::Rgb(114, 164, 182),
             NodeKind::Other => Color::Rgb(133, 133, 143),
+        }
+    }
+
+    /// Color a tile by size or by category, depending on the active color mode.
+    pub fn tile_color(mode: ColorMode, node: &crate::treemap::TileNode, metric: Metric) -> Color {
+        match mode {
+            ColorMode::Size => {
+                let weight = match metric {
+                    Metric::Disk => node.size,
+                    Metric::Apparent => node.apparent,
+                    Metric::Files => node.files,
+                };
+                Self::size_color(weight)
+            }
+            ColorMode::Kind => Self::category_color(node.category),
         }
     }
 

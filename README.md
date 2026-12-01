@@ -9,9 +9,10 @@ a nested treemap sized by real disk usage, inspect what is large, mark items,
 review the full paths, and move them to the system Trash without leaving the
 terminal.
 
-> Status: Phase 3 (treemap). Scanner, SQLite index, list/map views, filtering,
-> sorting, persistent state, marks, Review, Trash, permanent deletion, and Empty
-> Trash are working. Themes, mouse polish, and release hardening follow. See
+> Status: Phase 4 (marking and removal). Scanner, SQLite index, list/map views,
+> filtering, sorting, persistent state, marks, Review, Trash, permanent
+> deletion, Empty Trash, themes, and color modes are working. Mouse polish,
+> documentation, and release hardening follow. See
 > [`docs/phases.md`](docs/phases.md) for the execution plan.
 
 ## Build
@@ -40,6 +41,7 @@ Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 | `t` | Toggle sidebar |
 | `m` | Cycle metric (disk / apparent / files) |
 | `s` / `S` | Sort / reverse |
+| `c` | Color mode: size / kind (code, caches, builds, ...) |
 | `H` | Toggle hidden files |
 | `1` / `2` / `3` | Map depth |
 | `+` / `-` / `0` | Zoom in / out / fit |
@@ -47,6 +49,7 @@ Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 | `/` | Filter direct children |
 | `p` / `Ctrl+L` | Scan another path |
 | `Ctrl+R` | Rescan root |
+| `e` | Show unreadable paths (when the scan had errors) |
 | `Space` | Mark / unmark the selection |
 | `u` / `U` | Unmark selection / clear all marks |
 | `R` | Review marked items |
@@ -87,6 +90,12 @@ faster):
 The scanner runs in parallel (4 worker threads by default), with a single
 reducer writing to a temporary SQLite index so memory stays bounded by the current
 page and map preview.
+
+## Themes
+
+`--theme disktree` (default), `ansi`, `light`, or `mono`. `--no-color` and
+`NO_COLOR` force `mono`; `--ascii` replaces box-drawing with `+ - |`. The chosen
+theme and color mode persist in the state file.
 
 ## Known limitations
 

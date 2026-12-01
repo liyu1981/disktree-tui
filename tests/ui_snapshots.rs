@@ -173,3 +173,68 @@ fn too_small_50x14() {
     let (_dir, mut app) = fixture();
     insta::assert_snapshot!("too_small_50x14", render(&mut app, 50, 14));
 }
+
+fn mark_two(app: &mut App) -> Vec<disktree_tui::marks::Mark> {
+    // Mark the two largest children so Review has a realistic list.
+    let mut marks = Vec::new();
+    for index in 0..app.items.len().min(2) {
+        app.selected_index = index;
+        app.refresh_view(20);
+        app.toggle_mark();
+    }
+    marks.extend(app.marks.reviewable());
+    marks
+}
+
+#[test]
+fn review_permanent_120x40() {
+    let (_dir, mut app) = fixture();
+    mark_two(&mut app);
+    app.open_review();
+    if let Some(review) = app.review.as_mut() {
+        review.mode = disktree_tui::remove::RemovalMode::Permanent;
+        review.confirm_input = Some(disktree_tui::app::InputState::new("DEL"));
+    }
+    insta::assert_snapshot!("review_permanent_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn empty_trash_confirm_120x40() {
+    let (_dir, mut app) = fixture();
+    app.confirm = Some(disktree_tui::app::ConfirmState {
+        kind: disktree_tui::app::ConfirmKind::EmptyTrash { items: 7 },
+        input: disktree_tui::app::InputState::new("EM"),
+        message: "This permanently removes 7 item(s) from the Trash. Type EMPTY to confirm."
+            .to_string(),
+    });
+    insta::assert_snapshot!("empty_trash_confirm_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn removal_partial_failure_120x40() {
+    use disktree_tui::remove::{RemovalError, RemovalMode, RemovalReport};
+    let (_dir, mut app) = fixture();
+    let mut report = RemovalReport {
+        mode: Some(RemovalMode::Permanent),
+        ..RemovalReport::default()
+    };
+    report
+        .removed
+        .push(std::path::PathBuf::from("/fixture/target"));
+    report.removed_files = 12;
+    report.removed_bytes = 5 * 1024 * 1024;
+    report.errors.push(RemovalError {
+        path: std::path::PathBuf::from("/fixture/src"),
+        message: "Selection changed since scan".to_string(),
+    });
+    app.removal_result = Some(report);
+    insta::assert_snapshot!("removal_partial_failure_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn map_kind_colors_120x40() {
+    let (_dir, mut app) = fixture();
+    app.state.view = "map".to_string();
+    app.state.color_mode = disktree_tui::state::ColorMode::Kind;
+    insta::assert_snapshot!("map_kind_colors_120x40", render(&mut app, 120, 40));
+}

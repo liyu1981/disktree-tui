@@ -7,8 +7,9 @@ use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
-use crate::model::{Metric, Node, NodeKind, format_bytes, format_count, format_metric};
+use crate::model::{Category, Metric, Node, NodeKind, format_bytes, format_count, format_metric};
 use crate::remove::RemovalMode;
+use crate::state::ColorMode;
 use crate::theme::Theme;
 use crate::treemap;
 
@@ -172,7 +173,7 @@ fn breadcrumb(app: &App, width: usize) -> String {
 
 fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
-    let show_legend = app.state.metric != Metric::Files && area.height >= 12;
+    let show_legend = app.state.depth > 0 && area.height >= 12;
     let title = format!(
         " MAP · {}{} ",
         current_label(app),
@@ -405,6 +406,25 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     if let Some(legend_rect) = legend_rect {
         let buf = frame.buffer_mut();
         let mut x = legend_rect.x;
+        if app.state.color_mode == ColorMode::Kind {
+            for category in Category::ALL {
+                let text = format!(" {} ", category.label());
+                if x + text.width() as u16 > legend_rect.right() {
+                    break;
+                }
+                buf.set_stringn(
+                    x,
+                    legend_rect.y,
+                    &text,
+                    text.width(),
+                    Style::default()
+                        .fg(Theme::text_on(Theme::category_color(category)))
+                        .bg(Theme::category_color(category)),
+                );
+                x += text.width() as u16 + 1;
+            }
+            return;
+        }
         for (bytes, label) in [
             (1024u64 * 1024, "1M"),
             (10 * 1024 * 1024, "10M"),
@@ -442,10 +462,7 @@ fn tile_style(theme: &Theme, app: &App, node: &crate::treemap::TileNode) -> Fill
     if node.aggregate {
         return Fill::Tile(theme.panel_alt);
     }
-    let base = match app.state.metric {
-        Metric::Files => Theme::category_color(node.category),
-        _ => Theme::size_color(node.metric_value(app.state.metric)),
-    };
+    let base = Theme::tile_color(app.state.color_mode, node, app.state.metric);
     if app.selection == node.id && node.id >= 0 {
         Fill::Tile(blend(base, theme.accent, 0.28))
     } else {
