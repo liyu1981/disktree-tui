@@ -46,15 +46,34 @@ impl Identity {
     }
 
     pub fn from_stat(stat: &Stat) -> Self {
-        let is_dir = FileType::from_raw_mode(stat.st_mode as _) == FileType::Directory;
-        Self {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-            size: stat.st_size as u64,
-            mtime: stat.st_mtime,
-            nanos: stat.st_mtime_nsec as i64,
-            is_dir,
-            nlink: stat.st_nlink,
+        #[cfg(target_os = "macos")]
+        {
+            let dev = stat.st_dev as u64;
+            let ino = stat.st_ino as u64;
+            let nlink = stat.st_nlink as u64;
+            let is_dir = FileType::from_raw_mode(stat.st_mode as _) == FileType::Directory;
+            Self {
+                dev,
+                ino,
+                size: stat.st_size as u64,
+                mtime: stat.st_mtime,
+                nanos: stat.st_mtime_nsec as i64,
+                is_dir,
+                nlink,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let is_dir = FileType::from_raw_mode(stat.st_mode as _) == FileType::Directory;
+            Self {
+                dev: stat.st_dev,
+                ino: stat.st_ino,
+                size: stat.st_size as u64,
+                mtime: stat.st_mtime,
+                nanos: stat.st_mtime_nsec as i64,
+                is_dir,
+                nlink: stat.st_nlink,
+            }
         }
     }
 
