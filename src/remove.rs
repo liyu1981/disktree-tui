@@ -51,13 +51,14 @@ impl Identity {
             let dev = stat.st_dev as u64;
             let ino = stat.st_ino as u64;
             let nlink = stat.st_nlink as u64;
+            let nanos = stat.st_mtime_nsec as i64;
             let is_dir = FileType::from_raw_mode(stat.st_mode as _) == FileType::Directory;
             Self {
                 dev,
                 ino,
                 size: stat.st_size as u64,
                 mtime: stat.st_mtime,
-                nanos: stat.st_mtime_nsec as i64,
+                nanos,
                 is_dir,
                 nlink,
             }
