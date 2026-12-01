@@ -178,7 +178,7 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
         ),
         Span::raw("  "),
         Span::styled(
-            truncate(&root_name, area.width.saturating_sub(20) as usize),
+            truncate(&root_name, area.width.saturating_sub(26) as usize),
             Style::default().fg(theme.text),
         ),
     ]);
@@ -201,10 +201,6 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
             ),
             Style::default().fg(theme.muted),
         ),
-        Span::styled(
-            format!("[{}] ", app.state.metric.short()),
-            Style::default().fg(theme.accent),
-        ),
         Span::styled(format!("· {} ", disk), Style::default().fg(theme.muted)),
         Span::styled(
             format!("· depth {} ", app.state.depth),
@@ -217,11 +213,180 @@ fn draw_topbar(frame: &mut Frame, area: Rect, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(vec![title, Line::from(""), meta]), inner);
-    draw_breadcrumbs(frame, inner, app);
+    if inner.height < 2 {
+        return;
+    }
+    // Header controls live on the right: metric tabs on the title row, the filter field on the
+    // breadcrumb row. Both are clickable.
+    let tabs_w = draw_metric_tabs(
+        frame,
+        Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        },
+        app,
+    );
+    let filter_w = draw_filter_field(
+        frame,
+        Rect {
+            x: inner.x,
+            y: inner.y + 1,
+            width: inner.width,
+            height: 1,
+        },
+        app,
+    );
+    let _ = tabs_w;
+    draw_breadcrumbs(frame, inner, app, filter_w);
+}
+
+/// Right-aligned metric tabs. The active metric is a filled chip; the rest are clickable.
+fn draw_metric_tabs(frame: &mut Frame, row: Rect, app: &mut App) -> u16 {
+    let theme = app.theme;
+    let labels = ["Disk", "Apparent", "Files"];
+    let mut chips: Vec<(u8, String, u16)> = Vec::new();
+    let mut total = 0u16;
+    for (index, _metric) in crate::model::Metric::ALL.iter().enumerate() {
+        let width = labels[index].width() as u16 + 2;
+        chips.push((index as u8, format!(" {} ", labels[index]), width));
+        total += width;
+    }
+    if total + 1 > row.width {
+        return 0;
+    }
+    let mut x = row.right().saturating_sub(total + 1);
+    let buf = frame.buffer_mut();
+    for (index, text, width) in &chips {
+        let active = crate::model::Metric::ALL[*index as usize] == app.state.metric;
+        let style = if active {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted).bg(theme.panel)
+        };
+        buf.set_stringn(x, row.y, text, *width as usize, style);
+        app.hit_regions.push((
+            Rect {
+                x,
+                y: row.y,
+                width: *width,
+                height: 1,
+            },
+            HitAction::MetricTab(*index),
+        ));
+        x += *width;
+    }
+    total
+}
+
+/// Right-aligned filter field: a placeholder when idle, the typed query with a block cursor while
+/// editing, and the applied query with a clear button otherwise.
+fn draw_filter_field(frame: &mut Frame, row: Rect, app: &mut App) -> u16 {
+    let theme = app.theme;
+    let focused = app.filter_input.is_some();
+    let applied = app.filter.is_some();
+    let text = app
+        .filter_input
+        .as_ref()
+        .map(|input| input.text.clone())
+        .or_else(|| app.filter.clone())
+        .unwrap_or_default();
+    let placeholder = " / filter…";
+
+    let max_width = (row.width / 2).clamp(14, 40);
+    let tail_marker = if focused {
+        1
+    } else if applied {
+        3
+    } else {
+        0
+    };
+    let desired = if focused || applied {
+        3 + text.width() as u16 + tail_marker
+    } else {
+        2 + placeholder.width() as u16
+    };
+    let width = desired.min(max_width).max(18).min(row.width);
+    let rect = Rect {
+        x: row.right().saturating_sub(width + 1),
+        y: row.y,
+        width,
+        height: 1,
+    };
+    let buf = frame.buffer_mut();
+    buf.set_style(rect, Style::default().bg(theme.panel_alt));
+    let base = Style::default().fg(theme.text).bg(theme.panel_alt);
+    let accent = Style::default().fg(theme.accent).bg(theme.panel_alt);
+    let muted = Style::default().fg(theme.muted).bg(theme.panel_alt);
+    app.hit_regions.push((rect, HitAction::FilterOpen));
+    if !focused && !applied {
+        buf.set_stringn(
+            rect.x + 1,
+            rect.y,
+            placeholder,
+            width.saturating_sub(1) as usize,
+            muted,
+        );
+        return width;
+    }
+
+    let text_area = width.saturating_sub(3 + tail_marker) as usize;
+    let (shown, skipped) = tail_fit(&text, text_area);
+    let mut x = rect.x + 1;
+    buf.set_stringn(x, rect.y, "/", 1, accent);
+    x += 1;
+    buf.set_stringn(x, rect.y, &shown, shown.width(), base);
+    x += shown.width() as u16;
+    if focused {
+        let cursor = app
+            .filter_input
+            .as_ref()
+            .map(|input| input.cursor)
+            .unwrap_or(0);
+        let column = cursor.saturating_sub(skipped).min(shown.chars().count());
+        let cursor_x = (rect.x + 2 + column as u16).min(rect.right().saturating_sub(1));
+        buf[(cursor_x, rect.y)]
+            .set_char(' ')
+            .set_style(Style::default().fg(theme.bg).bg(theme.accent));
+    } else if applied {
+        buf.set_stringn(x, rect.y, " ✕ ", 3, accent);
+        // Registered last: the clear button sits on top of the field's own region.
+        app.hit_regions.push((
+            Rect {
+                x,
+                y: rect.y,
+                width: 3,
+                height: 1,
+            },
+            HitAction::FilterClear,
+        ));
+    }
+    width
+}
+
+/// Keep the end of `text` that fits in `width` cells. Returns the visible text and how many chars
+/// were dropped from the front (so the cursor can be mapped into the visible slice).
+fn tail_fit(text: &str, width: usize) -> (String, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut used = 0usize;
+    let mut start = chars.len();
+    for index in (0..chars.len()).rev() {
+        let w = UnicodeWidthChar::width(chars[index]).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        start = index;
+    }
+    (chars[start..].iter().collect(), start)
 }
 
 /// Render the breadcrumb row and record clickable segments.
-fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
+fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16) {
     let theme = app.theme;
     if inner.height < 2 {
         return;
@@ -231,7 +396,8 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
     if chain.is_empty() {
         return;
     }
-    let available = inner.width.saturating_sub(2) as usize;
+    let end = inner.right().saturating_sub(reserved);
+    let available = end.saturating_sub(inner.x).saturating_sub(2) as usize;
     // Decide which segments fit; keep the root and the last two, collapse the middle.
     let labels: Vec<String> = if chain
         .iter()
@@ -257,7 +423,7 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
     let mut x = inner.x + 2;
     let buf = frame.buffer_mut();
     for (position, label) in labels.iter().enumerate() {
-        if x >= inner.x + inner.width {
+        if x >= end {
             break;
         }
         let is_last = position + 1 == labels.len();
@@ -291,7 +457,7 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
                 Rect {
                     x,
                     y,
-                    width: shown_width.min(inner.width),
+                    width: shown_width.min(end.saturating_sub(x)),
                     height: 1,
                 },
                 HitAction::Breadcrumb(id),
@@ -300,7 +466,7 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
         x += shown_width;
         if !is_last {
             let sep = " › ";
-            if x + 3 <= inner.x + inner.width {
+            if x + 3 <= end {
                 buf.set_stringn(x, y, sep, 3, Style::default().fg(theme.line));
             }
             x += 3;
@@ -355,11 +521,12 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
     if app.map_nodes.is_empty() {
+        let text = match &app.filter {
+            Some(filter) => format!("No matches for /{filter}/."),
+            None => "This folder is empty.".to_string(),
+        };
         frame.render_widget(
-            Paragraph::new(Span::styled(
-                "This folder is empty.",
-                Style::default().fg(theme.muted),
-            )),
+            Paragraph::new(Span::styled(text, Style::default().fg(theme.muted))),
             inner,
         );
         return;
@@ -943,63 +1110,80 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
+const SIDEBAR_PAGES: [&str; 3] = ["Contents", "Details", "Disk"];
+
+/// The sidebar tabs are the container's label: they sit in the top border, active one in accent.
+fn sidebar_title(theme: &Theme, page: u8, max_width: u16) -> Line<'static> {
+    let style = |active: bool| {
+        if active {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        }
+    };
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1u16;
+    for (index, label) in SIDEBAR_PAGES.iter().enumerate() {
+        let separator = if index > 0 { 3 } else { 0 };
+        let width = label.width() as u16;
+        if used + separator + width + 1 > max_width {
+            break;
+        }
+        if separator > 0 {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
+            used += separator;
+        }
+        spans.push(Span::styled(*label, style(index as u8 == page)));
+        used += width;
+    }
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
+
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     let page = app.sidebar_page % 3;
-    let block = panel_block(&theme, Line::from(""));
+    let block = panel_block(
+        &theme,
+        sidebar_title(&theme, page, area.width.saturating_sub(2)),
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    // The tabs live in the border, so their click regions are computed from the same geometry the
+    // title renderer uses (one cell in from the rounded corner, two cells between tabs).
+    let mut x = area.x + 2;
+    for (index, label) in SIDEBAR_PAGES.iter().enumerate() {
+        if index > 0 {
+            x += 3;
+        }
+        let width = label.width() as u16;
+        if x + width > area.right().saturating_sub(1) {
+            break;
+        }
+        app.hit_regions.push((
+            Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            },
+            HitAction::SidebarTab(index as u8),
+        ));
+        x += width;
+    }
+
     if inner.width < 4 || inner.height < 2 {
         return;
     }
 
-    // Page tabs double as the panel title and are clickable.
-    let mut tabs: Vec<(String, u8)> = vec![
-        ("Contents".to_string(), 0),
-        ("Details".to_string(), 1),
-        ("Disk".to_string(), 2),
-    ];
-    let available = inner.width as usize;
-    let mut used = 0usize;
-    let mut shown = Vec::new();
-    for (label, index) in tabs.drain(..) {
-        let chip = format!(" {label} ");
-        let chip_width = chip.width();
-        if used + chip_width > available {
-            break;
-        }
-        shown.push((chip, index));
-        used += chip_width;
-    }
-    let buf = frame.buffer_mut();
-    let mut x = inner.x;
-    for (chip, index) in &shown {
-        let style = if *index == page {
-            Style::default()
-                .fg(theme.bg)
-                .bg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.muted).bg(theme.panel)
-        };
-        buf.set_stringn(x, inner.y, chip, chip.width(), style);
-        app.hit_regions.push((
-            Rect {
-                x,
-                y: inner.y,
-                width: chip.width() as u16,
-                height: 1,
-            },
-            HitAction::SidebarTab(*index),
-        ));
-        x += chip.width() as u16;
-    }
-
     let body = Rect {
         x: inner.x,
-        y: inner.y + 1,
+        y: inner.y,
         width: inner.width,
-        height: inner.height.saturating_sub(1),
+        height: inner.height,
     };
     let width = body.width.max(1) as usize;
     let lines = match page {
@@ -1026,15 +1210,13 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App) {
             ));
         }
     }
-    let buf = frame.buffer_mut();
-    let mut line_y = body.y;
-    for line in lines {
-        if line_y >= body.bottom() {
-            break;
-        }
-        buf.set_line(body.x, line_y, &line, body.width);
-        line_y += 1;
-    }
+    let text_area = Rect {
+        x: body.x + 1,
+        y: body.y,
+        width: body.width.saturating_sub(2),
+        height: body.height,
+    };
+    frame.render_widget(Paragraph::new(lines), text_area);
 }
 
 fn contents_lines(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -1042,9 +1224,14 @@ fn contents_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     lines.push(Line::from(Span::styled(
         format!(
-            "{} · {} items",
+            "{} · {} {}",
             current_label(app),
-            format_count(app.total_items)
+            format_count(app.total_items),
+            if app.total_items == 1 {
+                "item"
+            } else {
+                "items"
+            }
         ),
         Style::default()
             .fg(theme.muted)
@@ -1222,18 +1409,15 @@ fn disk_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
-    if let Some(input) = &app.filter_input {
-        let text = format!("/{}", input.text);
-        draw_input_line(frame, area, app, "FILTER", &text, input.cursor + 1);
-        return;
-    }
     if let Some(input) = &app.path_input {
         let text = input.text.clone();
         draw_input_line(frame, area, app, "PATH", &text, input.cursor);
         return;
     }
 
-    let mode = if app.removal.is_some() {
+    let mode = if app.filter_input.is_some() {
+        "FILTER"
+    } else if app.removal.is_some() {
         "REMOVING"
     } else if app.review.is_some() {
         "REVIEW"
@@ -1246,6 +1430,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     };
     let narrow = area.width < 90;
     let hints = match mode {
+        "FILTER" => "Enter apply  Esc clear  Ctrl+U clear  ↑↓ move cursor",
         "REVIEW" => {
             if narrow {
                 "Enter confirm  D permanent  Esc back"

@@ -51,7 +51,7 @@ Useful flags:
 | `H` | Toggle hidden files |
 | `1` / `2` / `3` | Map depth |
 | `s` / `S` | Cycle sort / reverse it |
-| `/` | Filter direct children (searches all of them, not just the visible page) |
+| `/` | Filter direct children — the box in the header; typing filters live, `Enter` applies, `Esc` clears |
 | `v` | Toggle map / list |
 | `t` | Toggle the sidebar (overlay on narrow terminals) |
 | `Tab` / `Shift+Tab` | Cycle the sidebar page: Contents → Details → Disk |
@@ -93,6 +93,9 @@ click and nothing leaks through to the view underneath.
 | Gesture | Action |
 |---|---|
 | Left click | Select a list row, map tile, or sidebar contents row |
+| Header metric tabs | Switch disk / apparent / files |
+| Header filter box | Focus the filter; `✕` clears it |
+| Sidebar border tabs | Switch Contents / Details / Disk |
 | Double click | Open a folder (list row or map tile) |
 | Right click | Context menu: open, mark/unmark, review, copy path, parent |
 | Wheel | Scroll the list; `Ctrl`+wheel zooms the map (a plain wheel over the map does nothing) |

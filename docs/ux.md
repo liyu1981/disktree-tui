@@ -256,7 +256,12 @@ Tile states:
 - Every container is a rounded frame (`╭╮╰╯`) with its label set into the top border, the way the
   iocraft reference draws a titled box.
 - Structural panels (map, list, sidebar) use `accent_dim` for the frame and `accent` for the
-  section word in the label (`MAP`, `LIST`); the detail after the `·` stays muted.
+  section word in the label (`MAP`, `LIST`); the detail after the `·` stays muted. The sidebar's
+  three pages are its label: ` Contents · Details · Disk ` sits in the border, the active page in
+  accent, and each page name is clickable.
+- Header controls are real controls: metric tabs on the right of the title row (`Disk`,
+  `Apparent`, `Files`, active one filled) and the filter field on the breadcrumb row (placeholder,
+  live text with a block cursor, or the applied query with `✕`).
 - Floating dialogs keep the same shape but are filled with `panel` and take a role color:
   `accent` for review/help/report, `amber` while removing, `danger` for permanent deletion.
 - Sidebar sections are separated by a single line, not nested boxes.

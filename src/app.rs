@@ -11,7 +11,7 @@ use crate::cli::Options;
 use crate::index::Index;
 use crate::map::{LayoutCache, LayoutKey, MapProjection};
 use crate::marks::{Mark, MarkOutcome, Marks};
-use crate::model::{Node, NodeId, format_bytes};
+use crate::model::{Metric, Node, NodeId, format_bytes};
 use crate::platform::{self, DiskSpace};
 use crate::remove::{
     self, Identity, RemovalHandle, RemovalItem, RemovalMode, RemovalReport, RemovalSnapshot,
@@ -103,6 +103,12 @@ pub enum HitAction {
     ListRow(usize),
     /// A breadcrumb segment.
     Breadcrumb(NodeId),
+    /// A metric tab in the header (0 = disk, 1 = apparent, 2 = files).
+    MetricTab(u8),
+    /// Focus the filter field in the header.
+    FilterOpen,
+    /// Clear the applied filter.
+    FilterClear,
     /// A sidebar page tab (0 = Contents, 1 = Details, 2 = Disk).
     SidebarTab(u8),
     /// A row in the sidebar's Contents page.
@@ -905,13 +911,7 @@ impl App {
             KeyCode::Char('p') if !alt && !shift => {
                 self.path_input = Some(InputState::new(self.root_path().display().to_string()));
             }
-            KeyCode::Char('m') => {
-                self.state.metric = self.state.metric.next();
-                self.selected_index = 0;
-                self.reset_map();
-                self.refresh_view(self.last_list_height);
-                self.message = format!("Metric: {}", self.state.metric.label());
-            }
+            KeyCode::Char('m') => self.set_metric(self.state.metric.next()),
             KeyCode::Char('c') => {
                 self.state.color_mode = self.state.color_mode.next();
                 self.message = format!("Color mode: {}", self.state.color_mode.label());
@@ -1048,6 +1048,39 @@ impl App {
             (-1, 0) => self.go_parent(),
             _ => {}
         }
+    }
+
+    /// Switch the active metric and rebuild the views.
+    fn set_metric(&mut self, metric: Metric) {
+        if metric == self.state.metric {
+            return;
+        }
+        self.state.metric = metric;
+        self.selected_index = 0;
+        self.reset_map();
+        self.refresh_view(self.last_list_height);
+        self.message = format!("Metric: {}", metric.label());
+        self.dirty = true;
+    }
+
+    fn set_metric_index(&mut self, index: u8) {
+        self.set_metric(Metric::ALL[(index as usize).min(Metric::ALL.len() - 1)]);
+    }
+
+    /// Focus the header's filter field, pre-filled with the applied filter.
+    fn open_filter(&mut self) {
+        if self.filter_input.is_none() {
+            self.filter_input = Some(InputState::new(self.filter.clone().unwrap_or_default()));
+            self.dirty = true;
+        }
+    }
+
+    fn clear_filter(&mut self) {
+        self.filter = None;
+        self.filter_input = None;
+        self.selected_index = 0;
+        self.refresh_view(self.last_list_height);
+        self.dirty = true;
     }
 
     fn set_depth(&mut self, depth: u8) {
@@ -1729,6 +1762,9 @@ impl App {
             HitAction::MapTile(id) => self.click_map_tile(id),
             HitAction::ListRow(index) | HitAction::SidebarRow(index) => self.click_list_row(index),
             HitAction::Breadcrumb(id) => self.navigate_to(id),
+            HitAction::MetricTab(index) => self.set_metric_index(index),
+            HitAction::FilterOpen => self.open_filter(),
+            HitAction::FilterClear => self.clear_filter(),
             HitAction::SidebarTab(page) => self.sidebar_page = page,
             HitAction::ReviewRow(index) => {
                 if let Some(review) = self.review.as_mut() {

@@ -200,6 +200,27 @@ fn progress_walking_120x40() {
 }
 
 #[test]
+fn filter_field_idle_120x40() {
+    let (_dir, mut app) = fixture();
+    insta::assert_snapshot!("filter_idle_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn filter_field_applied_120x40() {
+    let (_dir, mut app) = fixture();
+    app.filter = Some("src".to_string());
+    app.refresh_view(40);
+    insta::assert_snapshot!("filter_applied_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn filter_field_editing_120x40() {
+    let (_dir, mut app) = fixture();
+    app.filter_input = Some(disktree_tui::app::InputState::new("ui".to_string()));
+    insta::assert_snapshot!("filter_editing_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
 fn too_small_50x14() {
     let (_dir, mut app) = fixture();
     insta::assert_snapshot!("too_small_50x14", render(&mut app, 50, 14));

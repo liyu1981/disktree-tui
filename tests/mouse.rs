@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use disktree_tui::app::{App, HitAction};
 use disktree_tui::cli::Options;
+use disktree_tui::model::Metric;
 use disktree_tui::scan::{ScanOptions, ScanProgress, scan};
 use disktree_tui::ui;
 use ratatui::Terminal;
@@ -114,6 +115,55 @@ fn sidebar_tabs_and_rows_are_clickable() {
     let (x, y) = center_of(&app, HitAction::SidebarRow(1));
     click(&mut app, x, y);
     assert_eq!(app.selection, expected);
+}
+
+#[test]
+fn metric_tabs_switch_the_metric() {
+    let (_dir, mut app) = app_with_view("map", 120, 40);
+    assert_eq!(app.state.metric, Metric::Disk);
+    let (x, y) = center_of(&app, HitAction::MetricTab(1));
+    click(&mut app, x, y);
+    draw(&mut app, 120, 40);
+    assert_eq!(app.state.metric, Metric::Apparent);
+    let (x, y) = center_of(&app, HitAction::MetricTab(2));
+    click(&mut app, x, y);
+    assert_eq!(app.state.metric, Metric::Files);
+}
+
+#[test]
+fn filter_field_opens_and_clears() {
+    let (_dir, mut app) = app_with_view("list", 120, 40);
+    let (x, y) = center_of(&app, HitAction::FilterOpen);
+    click(&mut app, x, y);
+    assert!(app.filter_input.is_some());
+
+    // Apply a filter, then clear it from the chip's cross.
+    app.filter = Some("a".to_string());
+    app.filter_input = None;
+    app.refresh_view(20);
+    draw(&mut app, 120, 40);
+    let (x, y) = center_of(&app, HitAction::FilterClear);
+    click(&mut app, x, y);
+    assert!(app.filter.is_none());
+}
+
+#[test]
+fn sidebar_tab_regions_sit_on_the_rendered_labels() {
+    let (_dir, mut app) = app_with_view("list", 120, 40);
+    let (rect, _) = app
+        .hit_regions
+        .iter()
+        .find(|(_, action)| *action == HitAction::SidebarTab(1))
+        .copied()
+        .expect("details tab is clickable");
+    let backend = TestBackend::new(120, 40);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let label: String = (rect.x..rect.x + rect.width)
+        .map(|x| buffer[(x, rect.y)].symbol())
+        .collect();
+    assert_eq!(label, "Details");
 }
 
 #[test]

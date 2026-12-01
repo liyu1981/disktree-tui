@@ -2,8 +2,8 @@
 source: tests/ui_snapshots.rs
 expression: "render(&mut app, 80, 24)"
 ---
-" disktree-tui   fixture                                                         "
-"  fixture                                                                       "
+" disktree-tui   fixture                                  Disk  Apparent  Files  "
+"  fixture                                                      / filter…        "
 "────────────────────────────────────────────────────────────────────────────────"
 "╭ LIST · fixture ──────────────────────────────────────────────────────────────╮"
 "│  NAME                               SIZE                       %       FILES │"
