@@ -526,6 +526,8 @@ impl App {
             return;
         };
         self.scan = None;
+        // The scan is over: drop the snapshot so the progress dialog cannot outlive it.
+        self.progress = None;
         match result {
             Ok(result) if result.cancelled => {
                 self.message = "Scan cancelled.".to_string();

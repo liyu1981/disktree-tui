@@ -253,8 +253,12 @@ Tile states:
 
 ### 3.6 Panels and borders
 
-- Panels use rounded borders (`╭╮╰╯`) in wide layouts; square borders in compact layouts.
-- Active pane border uses `accent`; inactive uses `line`.
+- Every container is a rounded frame (`╭╮╰╯`) with its label set into the top border, the way the
+  iocraft reference draws a titled box.
+- Structural panels (map, list, sidebar) use `accent_dim` for the frame and `accent` for the
+  section word in the label (`MAP`, `LIST`); the detail after the `·` stays muted.
+- Floating dialogs keep the same shape but are filled with `panel` and take a role color:
+  `accent` for review/help/report, `amber` while removing, `danger` for permanent deletion.
 - Sidebar sections are separated by a single line, not nested boxes.
 - Avoid heavy chrome; the map should dominate.
 - The top bar is not a box; it is a two-line header with a bottom divider.
@@ -280,8 +284,9 @@ Tile states:
 
 ### 3.9 Focus and selection indicators
 
-- Focused pane: accent border + title in accent.
-- Selected item: accent border on tile; accent text + `▶` in list; sidebar details reflect it.
+- Focused item: accent trim on its tile, brightened fill, and a bold name.
+- Selected list row: `selection_bg` row background, accent size, bold name.
+- Sidebar details reflect the selection.
 - Hover (mouse): brighter border; no hover state on keyboard-only.
 - Active metric tab: accent underline/background; inactive muted.
 - Filter active: a chip `filter: foo` with `×` hint (`Esc` clears).
@@ -498,21 +503,23 @@ launch
   → failure: show error card with path input focused, previous view retained if any
 ```
 
-Scan progress card:
+Scan progress card (rounded, like every other container; the bar is a treemap card on its
+side — a trim row over a solid fill):
 
 ```text
-┌ MAPPING YOUR SPACE ─────────────────────────────────────────┐
+╭ Scanning ───────────────────────────────────────────────────╮
+│ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │
+│ ██████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
 │                                                             │
-│  12.4 GB                                                    │
-│  ████████████████████░░░░░░░░░░  68%                        │
-│                                                             │
-│  48,201 files · 3,204 folders · 12s elapsed                 │
+│  68% · 3,204 folders · 48,201 files                         │
+│  12.4 GB scanned · 2 errors · 12.0s                         │
 │  /home/yli/projects/disktree-tui/node_modules               │
-│  2 unreadable paths, skipped                                │
-│                                                             │
 │  Esc cancel                                                 │
-└─────────────────────────────────────────────────────────────┘
+╰─────────────────────────────────────────────────────────────╯
 ```
+
+The filled and empty halves of the bar share the card idiom: a lighter trim line over a solid
+fill (`accent` for progress, `line` for the track).
 
 - The counter shows bytes found so far (allocated), not a fake total.
 - Percent is an estimate; if unknown, show an indeterminate spinner and folder count.

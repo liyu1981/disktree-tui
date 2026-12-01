@@ -570,8 +570,14 @@ Implement the standard Bruls et al. algorithm with these adjustments:
 
 1. **Work in square units.** Convert the area to `(w, h * cell_aspect)`. All math in f32.
 2. **Sort** nodes descending by weight; stable tie-break by name for determinism.
-3. **Row layout:** lay a row along the shorter side. Add items while the worst aspect ratio improves;
-   finalize when it worsens.
+3. **Row layout:** lay a row along the *shorter* side of the free rect. Add items while the worst
+   aspect ratio improves; finalize when it worsens. Concretely: a free area that is wider than tall
+   grows a **column** on its left and shrinks in width; one that is taller than wide grows a **band**
+   across its top and shrinks in height.
+   > Getting this backwards (laying the row along the longer side) still produces a gap-free
+   > treemap, so it is easy to miss — but every tile degenerates into a full-width or full-height
+   > bar and the map reads as stacked stripes. `wide_areas_start_with_a_column_not_a_full_width_bar`
+   > guards the orientation.
 4. **Zero/negative weights:** skip nodes with weight 0 (they get no tile) but keep them in the list
    for the aggregate count. If all weights are 0, fall back to equal areas.
 5. **Min tile size:** after computing a row, if a tile would be smaller than 2×1 cells, merge it into
@@ -591,11 +597,13 @@ Implement the standard Bruls et al. algorithm with these adjustments:
 Do not round each tile independently; that creates gaps/overlaps. Instead:
 
 - Compute fractional edges in square units.
-- Convert to cell coordinates by rounding **cumulative** edges:
+- Convert both axes by rounding the **shared edge** rather than each tile's size:
   ```text
-  x0 = round(cum_x) ; x1 = round(cum_x + w)
+  x0 = round(x) ; x1 = round(x + w)
+  y0 = round(y / aspect) ; y1 = round((y + h) / aspect)
   ```
-  where `cum_x` is the running sum of previous widths. This guarantees `prev.x1 == next.x0`.
+  Neighbours derive the same edge from the same expression, so `prev.x1 == next.x0` and
+  `prev.y1 == next.y0` hold without any running-sum bookkeeping.
 - Clamp to the area; ensure `x1 > x0` and `y1 > y0` (minimum 1 cell) for tiles that survive.
 - After conversion, tiles may be 0-width due to rounding; merge them into the aggregate.
 
@@ -609,20 +617,24 @@ nested box frames. Rendering order:
 2. **Fills:** for each tile, fill its rect with the tile's color. Containers are darkened toward the
    background so the cards they hold read as the foreground; the selected tile is blended toward the
    accent.
-3. **Gutters:** side-by-side tiles at the same depth leave one cell of breathing room on the left
-   tile's right edge, so neighbours never merge into one block. Stacked cards need no gutter: each
-   card's trim row already separates it from the card above.
-4. **Trim:** the card's first row carries a lower-eighth block (`▁`, `_` in ASCII mode) in a lighter
-   tint of the fill. That row is painted on the surface *behind* the card — the parent container's
-   fill, or the map background for top-level tiles — which is what makes a stack of cards read as
-   separate objects. Selected tiles use the accent for the trim and marked tiles use amber.
-5. **Nesting:** a container reserves a two-row header (trim and name) and insets its children by one
-   column on each side and one row at the bottom, so children sit inside it with padding.
-6. **Text:** labels are drawn after every fill, parent-first. The name is bold on the row below the
+3. **Surface:** every cell a tile owns is painted with the surface behind it first — the parent
+   container's fill, or the map canvas for top-level tiles. The card is then painted on top. This
+   is what keeps gutters and trim rows from punching terminal-background holes through a container.
+4. **Gutters:** side-by-side tiles at the same depth leave one cell of breathing room at the left
+   tile's right edge, painted with that surface, so neighbours never merge into one block. Stacked
+   cards need no gutter: each card's trim row already separates it from the card above.
+5. **Trim:** the card's first row carries a lower-eighth block (`▁`, `_` in ASCII mode) in a lighter
+   tint of the fill. Selected tiles use the accent for the trim and marked tiles use amber.
+6. **Nesting:** a container reserves a two-row header (trim and name) plus one row of breathing
+   room, and insets its children by one column on each side and one row at the bottom, so a child
+   card never touches its parent's edge. A child counts as nested only when it is inside the
+   parent's rect on *both* axes — testing one axis makes unrelated tiles to the right of a narrow
+   tile look like its children.
+7. **Text:** labels are drawn after every fill, parent-first. The name is bold on the row below the
    trim with the active metric right-aligned on the same row when it fits, followed by one dimmed
    `category · N files` line for leaves. Clip with `unicode-width`; never overwrite a cell that
    another tile owns.
-7. **Selection** never depends on color alone: the selected tile is brightened, its trim turns
+8. **Selection** never depends on color alone: the selected tile is brightened, its trim turns
    accent-colored, and its name is bold.
 
 ASCII mode replaces the trim glyph with `_`.
@@ -897,7 +909,7 @@ delete_tree(parent_fd, name, expected_dev):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "last_path": "/home/yli/projects",
   "metric": "disk",
   "hidden": false,
@@ -908,7 +920,9 @@ delete_tree(parent_fd, name, expected_dev):
   "color_mode": "size",
   "view": "map",
   "sidebar_width": 36,
-  "mouse": true
+  "mouse": true,
+  "cell_aspect": 2.0,
+  "legend": true
 }
 ```
 
@@ -1054,6 +1068,7 @@ fn fixture() -> TempDir {
 | Unicode filter function slow | Debounce, limit to large dirs, optional normalized column |
 | Reverse-id reduction memory | `pending` holds only frontier directories; benchmark 1M entries |
 | Treemap ownership grid cost | Grid is `w*h` (≤ 200×60 = 12k cells); negligible |
+| Gutter/canvas paint cost | Two full passes over the map area per frame; no allocation |
 | Camera + text clipping bugs | Property tests for hit testing; snapshot tests |
 | Trash crate behavior differences | Integration tests with temp XDG; clear errors; no silent fallback |
 | Signal handling on macOS | `signal-hook` flag; PTY test; manual QA |

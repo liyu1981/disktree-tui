@@ -1,9 +1,10 @@
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 
 use disktree_tui::app::App;
 use disktree_tui::cli::Options;
-use disktree_tui::scan::{ScanOptions, ScanProgress, scan};
+use disktree_tui::scan::{ProgressSnapshot, ScanOptions, ScanPhase, ScanProgress, scan};
 use disktree_tui::ui;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -166,6 +167,36 @@ fn help_120x40() {
     let (_dir, mut app) = fixture();
     app.show_help = true;
     insta::assert_snapshot!("help_120x40", render(&mut app, 120, 40));
+}
+
+/// The scan dialog is driven by a snapshot, so it can be rendered without a live scan.
+fn progress(percent: Option<u8>, phase: ScanPhase, elapsed_ms: u64) -> ProgressSnapshot {
+    ProgressSnapshot {
+        dirs_done: 3412,
+        dirs_queued: 4200,
+        files: 41309,
+        bytes: 2_412_000_000,
+        errors: 2,
+        elapsed: Duration::from_millis(elapsed_ms),
+        current: "/home/user/projects/webapp/src/components".to_string(),
+        percent,
+        phase,
+        cancelled: false,
+    }
+}
+
+#[test]
+fn progress_120x40() {
+    let (_dir, mut app) = fixture();
+    app.progress = Some(progress(Some(61), ScanPhase::Reducing, 1200));
+    insta::assert_snapshot!("progress_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn progress_walking_120x40() {
+    let (_dir, mut app) = fixture();
+    app.progress = Some(progress(None, ScanPhase::Walking, 600));
+    insta::assert_snapshot!("progress_walking_120x40", render(&mut app, 120, 40));
 }
 
 #[test]

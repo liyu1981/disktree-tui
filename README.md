@@ -23,6 +23,22 @@ cargo run
 
 Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 
+## Development data
+
+`scripts/fake-data.sh` writes a throwaway developer tree that exercises every
+category, nesting level, and scan hazard the UI handles (unreadable
+directories, a broken symlink, a non-UTF-8 name, sparse files):
+
+```sh
+scripts/fake-data.sh --quick    # ./.fake-data, about 200 MB
+scripts/fake-data.sh            # about 2 GB, for the size color bands
+cargo run -- .fake-data
+cargo run -- .fake-data --metric apparent   # the sparse files show up here
+```
+
+`--scale PCT` tunes every file size, `--large` (3x) reaches the big color bands.
+The script refuses to overwrite a directory it did not create.
+
 ## Keys
 
 | Key | Action |

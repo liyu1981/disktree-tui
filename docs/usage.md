@@ -108,14 +108,20 @@ disables capture entirely and leaves the app fully usable.
 
 ### Reading the map
 
+Tiles are squarified: each row of tiles is laid along the shorter side of the space left, so the
+map grows columns and horizontal bands as needed and tiles stay close to square. (If it ever looks
+like every tile is a full-width stripe, that is a layout bug, not a setting.)
+
 Every tile is a flat card rather than a nested box:
 
 - the card's top row is a thin **trim** line in a lighter tint of its fill;
 - the bold name sits under the trim, with the active metric right-aligned when it fits;
 - leaves add one dimmed `category · N files` line, containers spend their body on their children;
-- containers are darkened so the cards they hold stand out, and a nested card's trim row floats on
-  the parent's surface, which keeps deep maps readable without stacking borders;
-- side-by-side tiles keep a one-cell gutter.
+- containers are darkened so the cards they hold stand out; their header, a one-row gap, and one
+  cell of padding on the other sides frame their children, and a nested card's trim row floats on
+  the parent's surface instead of punching a hole through it;
+- side-by-side tiles keep a one-cell gutter painted in the surface behind them, so gaps always read
+  as the container (or the map canvas), never as the terminal background.
 
 The selected tile is brightened and its trim turns accent-colored; a marked tile gets an amber trim
 and a `✓` prefix. `--ascii` draws the trim with `_`. The legend on the bottom row maps colors to

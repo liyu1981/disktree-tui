@@ -58,7 +58,7 @@ pub struct PersistentState {
 impl Default for PersistentState {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             last_path: None,
             metric: Metric::Disk,
             hidden: false,
@@ -72,7 +72,9 @@ impl Default for PersistentState {
             mouse: true,
             sidebar_hidden: false,
             sidebar_overlay: false,
-            cell_aspect: 1.0,
+            // Terminal cells are about twice as tall as they are wide; the layout works in
+            // square units, so one cell is worth two rows of "square" space.
+            cell_aspect: 2.0,
             legend: true,
         }
     }
@@ -134,8 +136,16 @@ impl PersistentState {
         let Ok(text) = fs::read_to_string(path) else {
             return Self::default();
         };
-        match serde_json::from_str(&text) {
-            Ok(state) => state,
+        match serde_json::from_str::<PersistentState>(&text) {
+            Ok(mut state) => {
+                // v2 fixed the default cell aspect: v1 stored 1.0, which laid every tile out as a
+                // tall rectangle.
+                if state.version < 2 {
+                    state.cell_aspect = 2.0;
+                    state.version = 2;
+                }
+                state
+            }
             Err(_) => {
                 let bad = path.with_extension("json.bad");
                 let _ = fs::rename(path, bad);
@@ -209,6 +219,16 @@ mod tests {
         assert_eq!(loaded.depth, 3);
         assert_eq!(loaded.sort, Sort::Name);
         assert!(loaded.hidden);
+    }
+
+    #[test]
+    fn v1_state_gets_the_new_cell_aspect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, br#"{"version":1,"cell_aspect":1.0}"#).unwrap();
+        let loaded = PersistentState::load(&path);
+        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.cell_aspect, 2.0);
     }
 
     #[test]

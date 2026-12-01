@@ -2,7 +2,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
@@ -55,7 +55,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_help {
         draw_help(frame, area, &theme, app.help_scroll, &mut app.hit_regions);
     }
-    if app.scan.is_some() {
+    if app.progress.is_some() {
         draw_progress(frame, area, app);
     }
     if app.context_menu.is_some() {
@@ -123,11 +123,7 @@ fn draw_context_menu(frame: &mut Frame, area: Rect, app: &mut App) {
             .unwrap_or_else(|| menu.path.display().to_string()),
         width.saturating_sub(4) as usize,
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(theme.accent))
-        .title(Span::styled(title, Style::default().fg(theme.muted)));
+    let block = dialog_block(&theme, theme.accent, title_line(&title, theme.text));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let buf = frame.buffer_mut();
@@ -315,20 +311,23 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App) {
 fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     let show_legend = app.state.depth > 0 && area.height >= 12;
-    let title = format!(
-        " MAP · {}{} ",
+    let detail = format!(
+        "{}{}",
         current_label(app),
         app.filter
             .as_ref()
             .map(|filter| format!(" · /{filter}/"))
             .unwrap_or_default()
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.line))
-        .title(Span::styled(title, Style::default().fg(theme.muted)));
+    let block = panel_block(&theme, panel_title(&theme, "MAP", &detail));
     let block_inner = block.inner(area);
     frame.render_widget(block, area);
+    // The map is a canvas: cards, gutters, and the legend sit on this surface instead of the raw
+    // terminal background.
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.panel)),
+        block_inner,
+    );
     app.map_rect = area;
 
     // The legend lives on its own row at the bottom of the panel so it never fights the tiles.
@@ -378,8 +377,9 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
             tiles.iter().any(|other| {
                 other.depth > tile.depth
                     && other.rect.x >= tile.rect.x
+                    && other.rect.x < tile.rect.right()
                     && other.rect.y >= tile.rect.y
-                    && other.rect.y < tile.rect.y + tile.rect.height
+                    && other.rect.y < tile.rect.bottom()
             })
         };
 
@@ -475,10 +475,18 @@ fn draw_map(frame: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 trim_on(bg)
             };
-            let behind = surface(node).unwrap_or(theme.bg);
-            for y in card.y..card.bottom() {
-                for x in card.x..card.right() {
+            let behind = surface(node).unwrap_or(theme.panel);
+            let clip = clip_rect(tile.rect, inner);
+            for y in clip.y..clip.bottom() {
+                for x in clip.x..clip.right() {
                     if owner_at(&owners, x, y) != Some(index) {
+                        continue;
+                    }
+                    // The whole tile sits on `behind`; the card is painted over it. Without this
+                    // the gutter column (and the trim row) would show the terminal background
+                    // instead of the container the tile lives in.
+                    if x < card.x || x >= card.right() || y < card.y || y >= card.bottom() {
+                        buf[(x, y)].set_style(Style::default().bg(behind));
                         continue;
                     }
                     let cell = &mut buf[(x, y)];
@@ -670,18 +678,15 @@ fn clip_rect(rect: Rect, area: Rect) -> Rect {
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
-    let title = format!(
-        " LIST · {}{} ",
+    let detail = format!(
+        "{}{}",
         current_label(app),
         app.filter
             .as_ref()
             .map(|filter| format!(" · /{filter}/"))
             .unwrap_or_default()
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.line))
-        .title(Span::styled(title, Style::default().fg(theme.muted)));
+    let block = panel_block(&theme, panel_title(&theme, "LIST", &detail));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     app.list_rect = inner;
@@ -941,9 +946,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     let page = app.sidebar_page % 3;
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.line));
+    let block = panel_block(&theme, Line::from(""));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 4 || inner.height < 2 {
@@ -1342,21 +1345,16 @@ fn draw_review(
     opaque(frame, popup, theme);
     hits.push((popup, HitAction::Swallow));
     let title = if review.mode == RemovalMode::Permanent {
-        " Permanently delete "
+        "Permanently delete"
     } else {
-        " Review removal "
+        "Review removal"
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(
-            Style::default().fg(if review.mode == RemovalMode::Permanent {
-                theme.danger
-            } else {
-                theme.accent
-            }),
-        )
-        .title(Span::styled(title, Style::default().fg(theme.accent)));
+    let border = if review.mode == RemovalMode::Permanent {
+        theme.danger
+    } else {
+        theme.accent
+    };
+    let block = dialog_block(theme, border, title_line(title, border));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     if inner.height < 4 {
@@ -1548,14 +1546,11 @@ fn draw_confirm(
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
     hits.push((popup, HitAction::Swallow));
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(theme.danger))
-        .title(Span::styled(
-            confirm.kind.title(),
-            Style::default().fg(theme.danger),
-        ));
+    let block = dialog_block(
+        theme,
+        theme.danger,
+        title_line(confirm.kind.title(), theme.danger),
+    );
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let lines = vec![
@@ -1621,11 +1616,7 @@ fn draw_removal(
     let width = area.width.saturating_sub(8).clamp(30, 64);
     let popup = centered(area, width, 6);
     opaque(frame, popup, theme);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(theme.amber))
-        .title(Span::styled(" REMOVING ", Style::default().fg(theme.amber)));
+    let block = dialog_block(theme, theme.amber, title_line("REMOVING", theme.amber));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let lines = vec![
@@ -1665,18 +1656,13 @@ fn draw_removal_report(
     opaque(frame, popup, theme);
     hits.push((popup, HitAction::Dismiss));
     let ok = report.errors.is_empty();
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(if ok { theme.accent } else { theme.danger }))
-        .title(Span::styled(
-            if ok {
-                " Removal complete "
-            } else {
-                " Removal finished with errors "
-            },
-            Style::default().fg(if ok { theme.accent } else { theme.danger }),
-        ));
+    let border = if ok { theme.accent } else { theme.danger };
+    let heading = if ok {
+        "Removal complete"
+    } else {
+        "Removal finished with errors"
+    };
+    let block = dialog_block(theme, border, title_line(heading, border));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let mut lines = vec![
@@ -1712,6 +1698,46 @@ fn draw_removal_report(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// A structural panel: rounded corners and the section label set into the top border.
+fn panel_block(theme: &Theme, title: Line<'static>) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent_dim))
+        .title(title)
+}
+
+/// A floating dialog: the same rounded frame, filled and picked out in a role color.
+fn dialog_block(theme: &Theme, border: Color, title: Line<'static>) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .style(Style::default().bg(theme.panel))
+        .border_style(Style::default().fg(border))
+        .title(title)
+}
+
+/// ` SECTION ` in the accent color followed by the muted detail, both set into the border.
+fn panel_title(theme: &Theme, section: &str, detail: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!(" {section} "),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("· {detail} "), Style::default().fg(theme.muted)),
+    ])
+}
+
+/// A dialog title in its role color, padded so the border reads as a gap around the label.
+fn title_line(text: &str, color: Color) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(" {text} "),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ))
+}
+
 /// Clear an area and paint it with the panel background so modals are opaque.
 fn opaque(frame: &mut Frame, area: Rect, theme: &Theme) {
     frame.render_widget(Clear, area);
@@ -1738,7 +1764,7 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let width = area.width.min(64);
-    let height = 8u16;
+    let height = 9u16;
     let popup = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
         y: area.y + (area.height.saturating_sub(height)) / 2,
@@ -1746,37 +1772,94 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         height,
     };
     opaque(frame, popup, &theme);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(theme.accent))
-        .title(Span::styled(
-            format!(" {} ", progress.phase.label()),
-            Style::default().fg(theme.accent),
-        ));
+    let block = dialog_block(
+        &theme,
+        theme.accent,
+        title_line(progress.phase.label(), theme.accent),
+    );
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let bar_width = inner.width.saturating_sub(2) as usize;
-    let percent = progress.percent.unwrap_or(0);
-    let filled = (percent as usize * bar_width / 100).min(bar_width);
-    let bar = format!(
-        "{}{} {:>3}%",
-        "█".repeat(filled),
-        "░".repeat(bar_width.saturating_sub(filled)),
-        percent
-    );
+    if inner.width < 8 || inner.height < 7 {
+        return;
+    }
+
+    // The bar is a treemap card laid on its side: a trim row over a solid fill, sitting on the
+    // dialog's surface. The track keeps the same shape so the two read as one object.
+    let bar_area = Rect {
+        x: inner.x + 1,
+        y: inner.y,
+        width: inner.width.saturating_sub(2),
+        height: 2,
+    };
+    let glyph = if app.options.ascii { '_' } else { '▁' };
+    let track = theme.line;
+    let buf = frame.buffer_mut();
+    paint_bar_segment(buf, bar_area, track, theme.panel, glyph);
+    match progress.percent {
+        Some(percent) => {
+            let filled = (percent as u32 * bar_area.width as u32 / 100) as u16;
+            paint_bar_segment(
+                buf,
+                Rect {
+                    width: filled.min(bar_area.width),
+                    ..bar_area
+                },
+                theme.accent,
+                theme.panel,
+                glyph,
+            );
+        }
+        None => {
+            // No total yet (still walking the tree): slide a segment so the dialog shows motion.
+            let seg = (bar_area.width / 4).max(3).min(bar_area.width);
+            let span = bar_area.width as u64 + seg as u64;
+            let pos = (progress.elapsed.as_millis() as u64 / 45) % span;
+            let start = (pos as i64 - seg as i64).clamp(0, (bar_area.width - seg) as i64) as u16;
+            paint_bar_segment(
+                buf,
+                Rect {
+                    x: bar_area.x + start,
+                    width: seg,
+                    ..bar_area
+                },
+                theme.accent,
+                theme.panel,
+                glyph,
+            );
+        }
+    }
+    let fill_y = bar_area.y + 1;
+
+    let percent = progress
+        .percent
+        .map(|percent| format!(" {percent}%"))
+        .unwrap_or_else(|| " scanning".to_string());
     let lines = vec![
-        Line::from(Span::styled(bar, Style::default().fg(theme.accent))),
         Line::from(""),
-        Line::from(format!(
-            " {} folders · {} files",
-            format_count(progress.dirs_done),
-            format_count(progress.files)
-        )),
-        Line::from(format!(
-            " {} scanned · {} errors",
-            format_bytes(progress.bytes),
-            format_count(progress.errors)
+        Line::from(vec![
+            Span::styled(
+                percent,
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " · {} folders · {} files",
+                    format_count(progress.dirs_done),
+                    format_count(progress.files)
+                ),
+                Style::default().fg(theme.text),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                " {} scanned · {} errors · {:.1}s",
+                format_bytes(progress.bytes),
+                format_count(progress.errors),
+                progress.elapsed.as_secs_f64()
+            ),
+            Style::default().fg(theme.muted),
         )),
         Line::from(Span::styled(
             format!(
@@ -1790,7 +1873,31 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(theme.amber),
         )),
     ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    let text_area = Rect {
+        x: inner.x,
+        y: fill_y + 1,
+        width: inner.width,
+        height: inner.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(lines), text_area);
+}
+
+/// Paint one bar segment: a trim row over a solid fill row, the same card idiom as the map.
+fn paint_bar_segment(
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    fill: Color,
+    surface: Color,
+    glyph: char,
+) {
+    let trim = trim_on(fill);
+    for dx in 0..area.width {
+        buf[(area.x + dx, area.y)]
+            .set_char(glyph)
+            .set_style(Style::default().fg(trim).bg(surface));
+        buf[(area.x + dx, area.y + 1)]
+            .set_style(Style::default().fg(Theme::text_on(fill)).bg(fill));
+    }
 }
 
 fn draw_help(
@@ -1805,11 +1912,7 @@ fn draw_help(
     let popup = centered(area, width, height);
     opaque(frame, popup, theme);
     hits.push((popup, HitAction::Dismiss));
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.panel))
-        .border_style(Style::default().fg(theme.accent))
-        .title(Span::styled(" Help ", Style::default().fg(theme.accent)));
+    let block = dialog_block(theme, theme.accent, title_line("Help", theme.accent));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let section =
@@ -1875,14 +1978,41 @@ fn draw_help(
 
 fn draw_too_small(frame: &mut Frame, area: Rect, theme: &Theme) {
     let text = format!(
-        "disktree-tui needs at least 60×18.\nCurrent: {}×{}.\nResize the terminal or press q to quit.",
+        "disktree-tui needs at least 60×18. Current: {}×{}. Resize the terminal or press q to quit.",
         area.width, area.height
     );
+    let width = area.width.saturating_sub(2).min(56);
+    let height = 7.min(area.height);
+    if width < 20 || height < 5 {
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::default().fg(theme.text).bg(theme.bg))
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
+    let block = dialog_block(
+        theme,
+        theme.accent,
+        title_line("disktree-tui", theme.accent),
+    );
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
     frame.render_widget(
-        Paragraph::new(text)
-            .style(Style::default().fg(theme.text).bg(theme.bg))
-            .wrap(Wrap { trim: true }),
-        area,
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                "Window too small",
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(text, Style::default().fg(theme.muted))),
+        ])
+        .style(Style::default().bg(theme.panel))
+        .wrap(Wrap { trim: true }),
+        inner,
     );
 }
 

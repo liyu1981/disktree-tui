@@ -51,9 +51,10 @@ struct RectF {
 
 /// Compute a nested squarified layout in terminal cells.
 ///
-/// The algorithm works in square units (`y` scaled by `cell_aspect`), converts cumulative edges to
-/// cells so neighbours never overlap or leave gaps, folds slivers into the parent's aggregate
-/// remainder, and reserves a one-row label band inside containers that show children.
+/// The algorithm works in square units (`y` scaled by `cell_aspect`), lays each row along the
+/// shorter side of the free space so tiles stay close to square, converts shared edges to cells so
+/// neighbours never overlap or leave gaps, folds slivers into the parent's aggregate remainder, and
+/// reserves a two-row header inside containers that show children.
 pub fn layout(
     area: Rect,
     nodes: &[TileNode],
@@ -187,23 +188,19 @@ fn layout_dir(
         if !node.kind.is_dir() || node.aggregate || depth >= max_depth {
             continue;
         }
-        // Only descend when the header and a usable body fit inside the card.
-        if rect.height < LABEL_BAND + MIN_TILE_H + 1 || rect.width < MIN_TILE_W + 2 {
+        // Only descend when the header, the padding, and a usable body fit inside the card.
+        if rect.height < LABEL_BAND + MIN_TILE_H + 2 || rect.width < MIN_TILE_W + 2 {
             continue;
         }
-        // Children live inside the container: the header band on top, one column of breathing
-        // room on each side, and one row underneath so their own trim never touches the parent's
-        // edge.
+        // Children live inside the container: the header band, one row of breathing room under it,
+        // one column on each side, and one row at the bottom, so a child card never touches its
+        // parent's edge.
         let band = label_band(rect);
         let inner = Rect {
             x: rect.x.saturating_add(1),
-            y: rect.y.saturating_add(band),
+            y: rect.y.saturating_add(band).saturating_add(1),
             width: rect.width.saturating_sub(2),
-            height: rect.height.saturating_sub(band),
-        };
-        let inner = Rect {
-            height: inner.height.saturating_sub(1),
-            ..inner
+            height: rect.height.saturating_sub(band).saturating_sub(2),
         };
         if inner.width < MIN_TILE_W || inner.height < MIN_TILE_H {
             continue;
@@ -253,8 +250,8 @@ fn place(area: Rect, items: &[(usize, f64)], aspect: f64) -> Vec<(usize, Rect)> 
 
     let mut out = Vec::with_capacity(rects.len());
     let mut cum_x = 0.0f64;
-    // Squarify emits nodes row by row; tiles in the same row share `y`/`h`. Tracking the previous
-    // tile makes consecutive edges share a cell boundary.
+    // Tiles emitted side by side in the same row share `y`/`h`. Merging the previous tile's width
+    // when the next one starts exactly where it ended keeps shared edges on one cell boundary.
     let mut prev: Option<(usize, Rect)> = None;
     for (index, rf) in rects {
         let cell = snap(rf, area, aspect, &mut cum_x);
@@ -316,7 +313,28 @@ fn squarify(items: &[(usize, f64)], rect: RectF, out: &mut Vec<(usize, RectF)>) 
             break;
         }
 
+        // The row is laid along the *shorter* side of what is left, so the free area keeps
+        // shrinking the way squarify expects: a wide area grows a column on the left, a tall one
+        // grows a band across the top. Getting this backwards produces full-width bars.
         if free.w >= free.h {
+            let col_w = row_sum / free.h;
+            let mut y = free.y;
+            for &(index, weight) in &rest[start..cursor] {
+                let tile_h = if col_w > 0.0 { weight / col_w } else { 0.0 };
+                out.push((
+                    index,
+                    RectF {
+                        x: free.x,
+                        y,
+                        w: col_w,
+                        h: tile_h,
+                    },
+                ));
+                y += tile_h;
+            }
+            free.x += col_w;
+            free.w -= col_w;
+        } else {
             let row_h = row_sum / free.w;
             let mut x = free.x;
             for &(index, weight) in &rest[start..cursor] {
@@ -334,24 +352,6 @@ fn squarify(items: &[(usize, f64)], rect: RectF, out: &mut Vec<(usize, RectF)>) 
             }
             free.y += row_h;
             free.h -= row_h;
-        } else {
-            let row_w = row_sum / free.h;
-            let mut y = free.y;
-            for &(index, weight) in &rest[start..cursor] {
-                let tile_h = if row_w > 0.0 { weight / row_w } else { 0.0 };
-                out.push((
-                    index,
-                    RectF {
-                        x: free.x,
-                        y,
-                        w: row_w,
-                        h: tile_h,
-                    },
-                ));
-                y += tile_h;
-            }
-            free.x += row_w;
-            free.w -= row_w;
         }
     }
 }
@@ -578,6 +578,46 @@ mod layout_tests {
         let child = tiles.iter().find(|tile| tile.id == 10).unwrap();
         let parent = tiles.iter().find(|tile| tile.id == 1).unwrap();
         assert!(child.rect.y > parent.rect.y);
+    }
+
+    #[test]
+    fn wide_areas_start_with_a_column_not_a_full_width_bar() {
+        // Regression: squarify must lay its row along the *shorter* side. Laid along the longer
+        // side, every tile degenerates into a full-width band (the map reads as stacked bars).
+        let area = Rect::new(0, 0, 80, 24);
+        let nodes: Vec<TileNode> = [50, 20, 10, 10, 5, 5]
+            .iter()
+            .enumerate()
+            .map(|(index, weight)| TileNode {
+                id: index as i64 + 1,
+                parent: Some(0),
+                name: format!("n{index}"),
+                kind: NodeKind::Directory,
+                size: *weight,
+                apparent: *weight,
+                files: 1,
+                category: Category::Other,
+                depth: 1,
+                aggregate: false,
+            })
+            .collect();
+        let tiles = layout(area, &nodes, 0, 1, Metric::Disk, 2.0);
+        let tile = |id: i64| tiles.iter().find(|tile| tile.id == id).unwrap();
+        let first = tile(1);
+        assert_eq!(first.rect.y, area.y);
+        assert_eq!(
+            first.rect.height, area.height,
+            "the largest tile should be a full-height column"
+        );
+        assert!(
+            first.rect.width < area.width,
+            "it must not span the full width: {:?}",
+            first.rect
+        );
+        let second = tile(2);
+        assert_eq!(second.rect.y, area.y);
+        assert_eq!(second.rect.x, first.rect.x + first.rect.width);
+        assert!(second.rect.height < area.height);
     }
 
     #[test]
