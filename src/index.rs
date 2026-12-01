@@ -69,6 +69,24 @@ impl Index {
         })
     }
 
+    /// Create the indexes the UI queries need. Call once after the bulk insert and reduction.
+    pub fn finalize(&mut self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS nodes_parent_name ON nodes(parent, name);
+             CREATE INDEX IF NOT EXISTS nodes_parent_size ON nodes(parent, size DESC);
+             CREATE INDEX IF NOT EXISTS nodes_parent_apparent ON nodes(parent, apparent DESC);
+             CREATE INDEX IF NOT EXISTS nodes_parent_files ON nodes(parent, files DESC);
+             PRAGMA optimize;",
+        )?;
+        Ok(())
+    }
+
+    /// Insert many nodes in one transaction. Used by the scanner's reducer, which buffers rows
+    /// and flushes in large batches to keep insert throughput high.
+    pub fn insert_batch(&mut self, nodes: &[NewNode]) -> Result<()> {
+        self.insert_nodes(nodes)
+    }
+
     pub fn insert_nodes(&mut self, nodes: &[NewNode]) -> Result<()> {
         if nodes.is_empty() {
             return Ok(());
@@ -331,6 +349,16 @@ impl Index {
             values.push(Value::Integer(offset as i64));
         }
         (sql, values)
+    }
+
+    /// Total number of directory nodes in the index (the whole tree, not just one level).
+    pub fn directory_count(&self) -> Result<u64> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM nodes WHERE kind = 0", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(count.max(0) as u64)
     }
 
     pub fn child_totals(
@@ -616,10 +644,9 @@ fn init_schema(conn: &Connection) -> Result<()> {
              category  INTEGER NOT NULL DEFAULT 9
          );
 
-         CREATE UNIQUE INDEX IF NOT EXISTS nodes_parent_name ON nodes(parent, name);
-         CREATE INDEX IF NOT EXISTS nodes_parent_size ON nodes(parent, size DESC);
-         CREATE INDEX IF NOT EXISTS nodes_parent_apparent ON nodes(parent, apparent DESC);
-         CREATE INDEX IF NOT EXISTS nodes_parent_files ON nodes(parent, files DESC);",
+         -- Secondary indexes are created by `finalize()` after the bulk insert and reduction:
+         -- maintaining four indexes while appending every node dominates scan time.
+         ",
     )?;
     conn.create_scalar_function(
         "contains_fold",

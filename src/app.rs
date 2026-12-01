@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1719,8 +1719,8 @@ impl App {
                 self.dirty = true;
             }
             KeyCode::Enter => {
-                let raw = input.text.trim().to_string();
-                let path = expand_path(&raw);
+                let raw = input.text.clone();
+                let path = normalize_path(&raw);
                 if path.is_dir() {
                     self.start_scan(path);
                 } else {
@@ -1892,18 +1892,58 @@ fn theme_for(options: &Options, state: &PersistentState) -> Theme {
     }
 }
 
-fn expand_path(raw: &str) -> PathBuf {
-    if raw == "~" {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+/// Normalize a path typed into the path editor.
+///
+/// Expands a leading `~`, makes the path absolute relative to the current directory, and folds
+/// `.`/`..` lexically so `..` never resolves through a symlink while it is being typed.
+pub fn normalize_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let expanded = if trimmed.is_empty() || trimmed == "~" {
+        home_dir()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&expanded))
+            .unwrap_or(expanded)
+    };
+    lexical_normalize(&absolute)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(Path::new("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_none() {
+                    // Already at the root: `..` stays put.
+                    continue;
+                }
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
     }
-    if let Some(rest) = raw.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
+    if out.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        out
     }
-    PathBuf::from(raw)
 }
 
 fn contains(rect: Rect, point: (u16, u16)) -> bool {
@@ -1934,6 +1974,20 @@ mod tests {
         input.insert('é');
         assert_eq!(input.text, "éac");
         assert_eq!(input.cursor, 1);
+    }
+
+    #[test]
+    fn normalize_path_expands_and_folds() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(normalize_path(""), home_dir());
+        assert_eq!(normalize_path("   "), home_dir());
+        assert_eq!(normalize_path("~"), home_dir());
+        assert_eq!(normalize_path("~/x"), home_dir().join("x"));
+        assert_eq!(normalize_path("./a/./b"), cwd.join("a/b"));
+        assert_eq!(normalize_path("/a/b/../c"), PathBuf::from("/a/c"));
+        assert_eq!(normalize_path("/.."), PathBuf::from("/"));
+        // Whitespace around the input is ignored.
+        assert_eq!(normalize_path("  /tmp/x  "), PathBuf::from("/tmp/x"));
     }
 
     #[test]

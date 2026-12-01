@@ -9,11 +9,10 @@ a nested treemap sized by real disk usage, inspect what is large, mark items,
 review the full paths, and move them to the system Trash without leaving the
 terminal.
 
-> Status: Phase 5 (polish). Scanner, SQLite index, list/map views, filtering,
-> sorting, persistent state, marks, Review, Trash, permanent deletion, Empty
-> Trash, themes, color modes, mouse support, and responsive layouts are working.
-> Release hardening follows. See [`docs/phases.md`](docs/phases.md) for the
-> execution plan.
+> Status: `v0.1.0`. Scan, browse, map, mark, review, Trash, permanent deletion,
+> Empty Trash, themes, color modes, mouse support, and responsive layouts are
+> implemented and covered by tests. See [`docs/usage.md`](docs/usage.md) for the
+> full keymap and safety model.
 
 ## Build
 
@@ -82,18 +81,30 @@ Requirements: Rust 1.89+, Linux or macOS, a UTF-8 terminal.
 
 ## Performance
 
-Measured on an ordinary development machine in debug builds (release is
-faster):
+Measured on a 10-core Linux machine with a release build (`v0.1.0`):
 
-| Scenario | Result |
-|---|---|
-| Layout of 240 tiles at 120×40 | < 1 ms per layout (target < 5 ms) |
-| Scan of a small fixture (3 files) | < 10 ms |
-| Map redraw | cached layout, no SQLite queries during draw |
+| Scenario | Result | Target |
+|---|---|---|
+| Scan `/usr` (115,062 files, 15,816 dirs, 4.8 GB) | **0.60 s** total (0.33 s walk + 0.27 s reduce) | 100k files < 1 s |
+| Peak RSS during that scan | **28 MiB** | < 150 MiB @ 1M entries |
+| Layout of 240 tiles at 120×40 | **< 1 ms** | < 5 ms |
+| Map redraw | < 1 ms (cached layout, no queries during draw) | < 16 ms |
 
-The scanner runs in parallel (4 worker threads by default), with a single
-reducer writing to a temporary SQLite index so memory stays bounded by the current
-page and map preview.
+Two changes make the scan fast: the reducer buffers 8,192 rows per insert
+transaction, and the four query indexes are created *after* the bulk insert and
+reduction. Maintaining sorted indexes while appending every node cost ~2 s of the
+2.5 s original scan.
+
+The scanner runs in parallel (4 worker threads by default) with a single reducer
+writing to a temporary SQLite index, so memory stays bounded by the current page
+and the 240-node map preview rather than by the whole tree.
+
+Reproduce:
+
+```sh
+cargo build --release
+./target/release/disktree-tui --scan-only /usr     # prints totals and phase timings
+```
 
 ## Themes
 
@@ -111,8 +122,22 @@ theme and color mode persist in the state file.
 - Paths that are not valid UTF-8 are skipped and reported as unreadable.
 - Marks are not persisted; quitting with marks asks for confirmation.
 
+## Install
+
+```sh
+cargo install --path .        # from a checkout
+# or, from a release tarball:
+tar -xzf disktree-tui-v0.1.0-<target>.tar.gz
+install -m755 disktree-tui-v0.1.0-<target>/disktree-tui ~/.local/bin/
+```
+
+Release tarballs for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` are produced by CI for
+every `v*` tag, with a SHA-256 checksum next to each archive.
+
 ## Documentation
 
+- [`docs/usage.md`](docs/usage.md) — keymap, safety model, platform notes
+- [`docs/qa.md`](docs/qa.md) — manual QA checklist
 - [`docs/PLAN.md`](docs/PLAN.md) — product plan and parity matrix
 - [`docs/phases.md`](docs/phases.md) — phased implementation plan
 - [`docs/architecture.md`](docs/architecture.md) — architecture and algorithms

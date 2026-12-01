@@ -164,8 +164,15 @@ pub struct ScanResult {
     pub error_count: u64,
     pub skipped_mounts: u64,
     pub elapsed: Duration,
+    /// Time spent walking the tree, before the bottom-up reduction.
+    pub walk_elapsed: Duration,
+    /// Time spent reducing subtree totals (SQLite), zero if cancelled.
+    pub reduce_elapsed: Duration,
     pub cancelled: bool,
 }
+
+/// Rows buffered in the reducer before a single insert transaction is committed.
+const INSERT_BATCH: usize = 8192;
 
 struct WorkItem {
     id: i64,
@@ -242,6 +249,7 @@ pub fn scan(
     })?;
 
     let mut pending = 1usize;
+    let mut pending_rows: Vec<NewNode> = Vec::with_capacity(INSERT_BATCH);
     let mut next_id = 1i64;
     let mut seen_hardlinks: HashSet<(u64, u64)> = HashSet::new();
     let mut issues = Vec::new();
@@ -320,11 +328,20 @@ pub fn scan(
             progress.bytes.fetch_add(size, Ordering::Relaxed);
         }
 
-        index.insert_nodes(&new_nodes)?;
+        pending_rows.append(&mut new_nodes);
+        if pending_rows.len() >= INSERT_BATCH {
+            index.insert_batch(&pending_rows)?;
+            pending_rows.clear();
+        }
         progress.errors.store(error_count, Ordering::Relaxed);
         if let Ok(mut current) = progress.current.lock() {
             *current = batch.path.display().to_string();
         }
+    }
+
+    if !cancelled && !pending_rows.is_empty() {
+        index.insert_batch(&pending_rows)?;
+        pending_rows.clear();
     }
 
     drop(result_rx);
@@ -337,20 +354,27 @@ pub fn scan(
         progress
             .phase
             .store(ScanPhase::Cancelled.as_u8(), Ordering::Relaxed);
+        let elapsed = started.elapsed();
         return Ok(ScanResult {
             index,
             issues,
             error_count,
             skipped_mounts,
-            elapsed: started.elapsed(),
+            elapsed,
+            walk_elapsed: elapsed,
+            reduce_elapsed: Duration::ZERO,
             cancelled: true,
         });
     }
 
+    let walk_elapsed = started.elapsed();
     progress
         .phase
         .store(ScanPhase::Reducing.as_u8(), Ordering::Relaxed);
+    let reduce_started = Instant::now();
     index.reduce()?;
+    index.finalize()?;
+    let reduce_elapsed = reduce_started.elapsed();
     progress
         .phase
         .store(ScanPhase::Done.as_u8(), Ordering::Relaxed);
@@ -361,6 +385,8 @@ pub fn scan(
         error_count,
         skipped_mounts,
         elapsed: started.elapsed(),
+        walk_elapsed,
+        reduce_elapsed,
         cancelled: false,
     })
 }
@@ -455,11 +481,13 @@ pub fn scan_summary(result: &ScanResult) -> String {
         ));
     }
     out.push_str(&format!(
-        "{} folders, {} errors, {} skipped mounts, {:.2}s{}\n",
-        result.index.child_count(0, None, true).unwrap_or(0),
+        "{} folders, {} errors, {} skipped mounts, {:.2}s (walk {:.2}s, reduce {:.2}s){}\n",
+        result.index.directory_count().unwrap_or(0),
         result.error_count,
         result.skipped_mounts,
         result.elapsed.as_secs_f64(),
+        result.walk_elapsed.as_secs_f64(),
+        result.reduce_elapsed.as_secs_f64(),
         if result.cancelled { ", cancelled" } else { "" },
     ));
     for issue in &result.issues {

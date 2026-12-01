@@ -1,6 +1,6 @@
 # disktree-tui — Implementation Plan
 
-**Status:** draft for review  
+**Status:** implemented (v0.1.0); see [`usage.md`](usage.md) for the shipped behaviour  
 **Date:** 2026-12-01  
 **Reference:** [huacnlee/disktree](https://github.com/huacnlee/disktree) at commit `aa89f6b` (2026-11-25), MIT  
 **Target:** a keyboard-first, mouse-friendly terminal disk-space explorer for Linux and macOS, written in Rust.
