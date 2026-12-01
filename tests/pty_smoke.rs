@@ -22,7 +22,7 @@ fn fixture() -> tempfile::TempDir {
 fn resize_does_not_panic() {
     let dir = fixture();
     let root = dir.path().join("root");
-    let binary = env!("CARGO_BIN_EXE_disktree-tui");
+    let binary = env!("CARGO_BIN_EXE_dtui");
     let pty = native_pty_system()
         .openpty(PtySize {
             rows: 40,
@@ -67,7 +67,7 @@ fn resize_does_not_panic() {
 fn binary_starts_scans_and_quits() {
     let dir = fixture();
     let root = dir.path().join("root");
-    let binary = env!("CARGO_BIN_EXE_disktree-tui");
+    let binary = env!("CARGO_BIN_EXE_dtui");
 
     let pty = native_pty_system()
         .openpty(PtySize {
@@ -134,7 +134,7 @@ fn binary_starts_scans_and_quits() {
 fn sigterm_restores_the_terminal() {
     let dir = fixture();
     let root = dir.path().join("root");
-    let binary = env!("CARGO_BIN_EXE_disktree-tui");
+    let binary = env!("CARGO_BIN_EXE_dtui");
     let pty = native_pty_system()
         .openpty(PtySize {
             rows: 40,
@@ -194,7 +194,7 @@ fn sigterm_restores_the_terminal() {
 fn mouse_click_enters_a_folder() {
     let dir = fixture();
     let root = dir.path().join("root");
-    let binary = env!("CARGO_BIN_EXE_disktree-tui");
+    let binary = env!("CARGO_BIN_EXE_dtui");
     let pty = native_pty_system()
         .openpty(PtySize {
             rows: 40,
