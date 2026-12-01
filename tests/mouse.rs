@@ -272,20 +272,6 @@ fn review_rows_and_buttons_are_clickable() {
 }
 
 #[test]
-fn confirm_modal_buttons_are_clickable() {
-    let (_dir, mut app) = app_with_view("list", 120, 40);
-    app.confirm = Some(disktree_tui::app::ConfirmState {
-        kind: disktree_tui::app::ConfirmKind::QuitWithMarks { marks: 1 },
-        input: disktree_tui::app::InputState::new("QUIT"),
-        message: "Quit?".to_string(),
-    });
-    draw(&mut app, 120, 40);
-    let (x, y) = center_of(&app, HitAction::ConfirmSubmit);
-    click(&mut app, x, y);
-    assert!(app.should_quit, "clicking confirm submits the typed word");
-}
-
-#[test]
 fn wheel_over_the_map_does_not_move_the_list_selection() {
     let (_dir, mut app) = app_with_view("map", 120, 40);
     let before = app.selection;

@@ -208,21 +208,18 @@ pub struct ConfirmState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmKind {
     EmptyTrash { items: usize },
-    QuitWithMarks { marks: usize },
 }
 
 impl ConfirmKind {
     pub fn word(self) -> &'static str {
         match self {
             ConfirmKind::EmptyTrash { .. } => "EMPTY",
-            ConfirmKind::QuitWithMarks { .. } => "QUIT",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             ConfirmKind::EmptyTrash { .. } => " Empty Trash ",
-            ConfirmKind::QuitWithMarks { .. } => " Quit with marks? ",
         }
     }
 }
@@ -869,19 +866,9 @@ impl App {
         // Global keys first, then mode-specific movement.
         match key.code {
             KeyCode::Char('q') if !ctrl => {
-                if !self.marks.is_empty() {
-                    let marks = self.marks.len();
-                    self.confirm = Some(ConfirmState {
-                        kind: ConfirmKind::QuitWithMarks { marks },
-                        input: InputState::new(""),
-                        message: format!(
-                            "Quit with {marks} marked item(s)? Marks are not saved. Type QUIT to confirm."
-                        ),
-                    });
-                    self.dirty = true;
-                    return;
-                }
                 self.should_quit = true;
+                self.dirty = true;
+                return;
             }
             KeyCode::Char('c') if ctrl => self.should_quit = true,
             KeyCode::Char('?') | KeyCode::F(1) => self.show_help = true,
@@ -1564,9 +1551,6 @@ impl App {
                             self.message = format!("Could not empty the Trash: {error}");
                         }
                     },
-                    ConfirmKind::QuitWithMarks { .. } => {
-                        self.should_quit = true;
-                    }
                 }
             }
             _ => {
@@ -1907,9 +1891,6 @@ impl App {
                     self.message = format!("Could not empty the Trash: {error}");
                 }
             },
-            ConfirmKind::QuitWithMarks { .. } => {
-                self.should_quit = true;
-            }
         }
     }
 
