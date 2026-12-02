@@ -11,94 +11,52 @@ use crossterm::event::KeyEventKind;
 use iocraft::prelude::*;
 
 use crate::app::App;
-use crate::model::Metric;
+use crate::model::{Metric, NodeKind};
+use crate::theme::Theme;
+use crate::treemap::TileNode;
 
 /// Props shared by UI components: a reference to the application state.
-#[derive(Props)]
+#[derive(Default, Props)]
 pub struct AppProps {
     pub app: Option<Arc<Mutex<App>>>,
 }
 
-impl Default for AppProps {
-    fn default() -> Self {
-        Self { app: None }
-    }
-}
-
 /// Props for a metric tab button.
-#[derive(Props)]
+#[derive(Props, Default)]
 pub struct MetricTabProps {
     pub app: Option<Arc<Mutex<App>>>,
     pub metric: Metric,
     pub label: &'static str,
 }
 
-impl Default for MetricTabProps {
-    fn default() -> Self {
-        Self {
-            app: None,
-            metric: Metric::default(),
-            label: "",
-        }
-    }
-}
-
 /// Props for a status bar button.
-#[derive(Props)]
+#[derive(Props, Default)]
 pub struct StatusButtonProps {
     pub app: Option<Arc<Mutex<App>>>,
     pub action: StatusAction,
     pub label: &'static str,
 }
 
-impl Default for StatusButtonProps {
-    fn default() -> Self {
-        Self {
-            app: None,
-            action: StatusAction::default(),
-            label: "",
-        }
-    }
-}
-
 /// Props for a sidebar tab button.
-#[derive(Props)]
+#[derive(Props, Default)]
 pub struct TabButtonProps {
     pub label: &'static str,
 }
 
-impl Default for TabButtonProps {
-    fn default() -> Self {
-        Self { label: "" }
-    }
-}
-
 /// Props for the treemap.
-#[derive(Props)]
+#[derive(Props, Default)]
 pub struct TreemapProps {
     pub app: Option<Arc<Mutex<App>>>,
 }
 
-impl Default for TreemapProps {
-    fn default() -> Self {
-        Self { app: None }
-    }
-}
-
 /// Props for the status bar.
-#[derive(Props)]
+#[derive(Props, Default)]
 pub struct StatusBarProps {
     pub app: Option<Arc<Mutex<App>>>,
 }
 
-impl Default for StatusBarProps {
-    fn default() -> Self {
-        Self { app: None }
-    }
-}
-
 /// Status of a button click.
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, PartialEq)]
 pub enum StatusAction {
     #[default]
     Enter,
@@ -271,23 +229,136 @@ fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     element! {
         Box(flex_direction: FlexDirection::Column, height: 100pct, padding_left: 1, padding_right: 1) {
             Box(height: 100pct, border_style: BorderStyle::Round) {
-                Treemap(app: Some(app.clone()))
+                TreemapCanvas(app: app.clone())
             }
         }
     }
 }
 
-/// Treemap visualization.
-#[component]
-fn Treemap(hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
-    let _hooks = hooks;
-    let _app = props.app.clone().unwrap();
+/// Custom canvas-drawing component for the treemap.
+struct TreemapCanvas {
+    app: Arc<Mutex<App>>,
+}
 
-    element! {
-        Box(height: 100pct, border_style: BorderStyle::Round) {
-            Text(content: "Treemap visualization")
+impl Component for TreemapCanvas {
+    type Props<'a> = TreemapCanvasProps;
+
+    fn new(props: &Self::Props<'_>) -> Self {
+        Self {
+            app: props.app.clone().unwrap(),
         }
     }
+
+    fn draw(&mut self, drawer: &mut ComponentDrawer<'_>) {
+        let app = match self.app.lock() {
+            Ok(a) => a,
+            Err(_) => return,
+        };
+
+        let size = drawer.size();
+        let mut canvas = drawer.canvas();
+
+        // Clear background
+        canvas.set_background_color(0, 0, size.width as usize, size.height as usize, Color::Black);
+
+        // Get tiles from map_nodes
+        let tiles: Vec<&TileNode> = app
+            .map_nodes
+            .iter()
+            .filter(|t| t.id >= 0)
+            .collect();
+
+        if tiles.is_empty() {
+            canvas.set_text(1, 1, "No data", CanvasTextStyle::default());
+            return;
+        }
+
+        let area_w = size.width as usize;
+        let area_h = size.height as usize;
+        let total_size: u64 = tiles.iter().map(|t| t.size).sum();
+
+        if total_size == 0 {
+            canvas.set_text(1, 1, "No size data", CanvasTextStyle::default());
+            return;
+        }
+
+        // Simple squarify-like layout
+        let mut x = 0usize;
+        let mut y = 0usize;
+        let mut row_h = 0usize;
+        let col_w = (area_w / 4).max(1);
+
+        for tile in tiles.iter().take(100) {
+            let tile_w = ((tile.size as f64 / total_size as f64) * area_w as f64) as usize;
+            let tile_w = tile_w.clamp(1, col_w);
+            let tile_h = row_h.max(1);
+
+            if x + tile_w > area_w {
+                x = 0;
+                y += row_h;
+                row_h = 0;
+            }
+
+            if y + tile_h > area_h {
+                break;
+            }
+
+            let is_dir = tile.kind == NodeKind::Directory;
+            let is_marked = app.marks.contains_node(tile.id);
+            let is_selected = tile.id == app.selection;
+
+            let fill_color = if is_marked {
+                Color::Yellow
+            } else if is_dir {
+                Theme::category_color(crate::model::Category::Code)
+            } else {
+                Theme::category_color(crate::model::Category::Other)
+            };
+
+            canvas.set_background_color(x as isize, y as isize, tile_w, tile_h.max(1), fill_color);
+
+            // Draw tile label if it fits
+            if tile_w >= 8 && tile_h >= 2 {
+                let name = tile.name.as_str();
+                let display = if name.len() > tile_w - 2 {
+                    let len = tile_w.saturating_sub(4).min(name.len());
+                    format!("{}&hellip;", &name[..len])
+                } else {
+                    name.to_string()
+                };
+                let text_color = if is_marked { Color::Black } else { Color::White };
+                let mut text_style = CanvasTextStyle::default();
+                text_style.color = Some(text_color);
+                text_style.weight = if is_selected { Weight::Bold } else { Weight::Normal };
+                canvas.set_text(
+                    (x + 1) as isize,
+                    y as isize,
+                    &display,
+                    text_style,
+                );
+            }
+
+            x += tile_w;
+            row_h = row_h.max(tile_h);
+        }
+
+        // Draw path info at bottom
+        let path_info = format!(" {} ", app.current_path().display());
+        let mut path_style = CanvasTextStyle::default();
+        path_style.color = Some(Color::White);
+        path_style.weight = Weight::Normal;
+        canvas.set_text(
+            0,
+            size.height.saturating_sub(1) as isize,
+            &path_info,
+            path_style,
+        );
+    }
+}
+
+#[derive(Default, Props)]
+struct TreemapCanvasProps {
+    pub app: Option<Arc<Mutex<App>>>,
 }
 
 /// Status bar: mode, marks, message, clickable hint chips.
