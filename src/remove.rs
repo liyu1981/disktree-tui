@@ -165,23 +165,31 @@ pub fn validate(
     let root = root
         .canonicalize()
         .with_context(|| format!("cannot resolve scan root {}", root.display()))?;
+    // Item paths come from the scan and may use a different alias for the same directory
+    // (macOS reports `/var/...` while `canonicalize` yields `/private/var/...`). Compare in
+    // canonical form so the containment and ancestor checks stay correct on both platforms.
+    let canonical: Vec<PathBuf> = items
+        .iter()
+        .map(|item| canonical_item_path(&item.path))
+        .collect();
     for (index, item) in items.iter().enumerate() {
-        if item.node_id == 0 || item.path == root {
+        let path = &canonical[index];
+        if item.node_id == 0 || path == &root {
             bail!("The scan root cannot be removed.");
         }
-        if !item.path.starts_with(&root) {
+        if !path.starts_with(&root) {
             bail!(
                 "{} is outside the scan root {}.",
                 item.path.display(),
                 root.display()
             );
         }
-        for other in items.iter().skip(index + 1) {
-            if item.path.starts_with(&other.path) || other.path.starts_with(&item.path) {
+        for other in canonical.iter().skip(index + 1) {
+            if path.starts_with(other) || other.starts_with(path) {
                 bail!(
                     "Overlapping selection: {} and {}.",
                     item.path.display(),
-                    other.path.display()
+                    other.display()
                 );
             }
         }
@@ -191,8 +199,8 @@ pub fn validate(
                 item.path.display()
             );
         }
-        validate_ancestors(&root, root_device, &item.path)?;
-        let live = Identity::lstat(&item.path)
+        validate_ancestors(&root, root_device, path)?;
+        let live = Identity::lstat(path)
             .with_context(|| format!("cannot stat {}", item.path.display()))?;
         if !same_entry(&item.identity, &live) {
             bail!("Selection changed since scan: {}.", item.path.display());
@@ -221,6 +229,19 @@ fn same_entry(expected: &Identity, live: &Identity) -> bool {
         return true;
     }
     expected.size == live.size && expected.mtime == live.mtime && expected.nanos == live.nanos
+}
+
+/// Canonicalize an item's parent directory and re-attach its name without resolving the item
+/// itself. This maps `/var/...` to `/private/var/...` on macOS while leaving symlink items
+/// (which must be removed, not followed) intact.
+fn canonical_item_path(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => match parent.canonicalize() {
+            Ok(canonical) => canonical.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
 }
 
 fn validate_ancestors(root: &Path, root_device: u64, path: &Path) -> Result<()> {
@@ -746,5 +767,34 @@ mod tests {
         let result = validate(&root, root_device(&root), &items, RemovalMode::Permanent);
         assert!(result.is_err());
         fs::remove_file(&outside).unwrap();
+    }
+
+    /// macOS reports temp paths as `/var/...` but `canonicalize` yields `/private/var/...`, so the
+    /// scan-time item paths and the canonicalized root use different aliases. Validate and delete
+    /// must still accept items reached through an intermediate symlinked ancestor.
+    #[test]
+    fn removal_through_symlinked_ancestor_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let sub = real.join("sub");
+        fs::create_dir_all(sub.join("a/b")).unwrap();
+        fs::write(sub.join("a/one.txt"), b"hello").unwrap();
+        // `link` aliases `real`; the scan root and item paths go through `link`, while
+        // canonicalization resolves it to `real`.
+        let link = dir.path().join("link");
+        symlink(&real, &link).unwrap();
+        let root_arg = link.join("sub");
+        let target = root_arg.join("a");
+        let item = item_for(&target);
+        let progress = RemovalProgress::new();
+        let report = run(
+            &root_arg,
+            root_device(&real),
+            &[item],
+            RemovalMode::Permanent,
+            &progress,
+        );
+        assert!(report.is_complete(), "{:?}", report.errors);
+        assert!(!target.exists());
     }
 }

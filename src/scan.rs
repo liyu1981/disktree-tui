@@ -103,10 +103,11 @@ impl ScanProgress {
         let known = dirs_done.saturating_add(dirs_queued);
         let percent = if phase == ScanPhase::Done {
             Some(100)
-        } else if known > 0 {
-            Some(((dirs_done.saturating_mul(100) / known).min(99)) as u8)
         } else {
-            None
+            dirs_done
+                .saturating_mul(100)
+                .checked_div(known)
+                .map(|p| p.min(99) as u8)
         };
         ProgressSnapshot {
             dirs_done,
@@ -563,15 +564,22 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
+        // APFS/HFS+ reject non-UTF-8 names with EILSEQ, so this file may not be creatable on
+        // macOS. Record whether it exists and adjust the expected error floor.
         let bad = root.join(OsString::from_vec(vec![b'x', 0xff]));
-        fs::write(&bad, b"x").unwrap();
+        let created_bad = fs::write(&bad, b"x").is_ok();
         let unreadable = root.join("unreadable");
         fs::create_dir(&unreadable).unwrap();
         fs::write(unreadable.join("inside"), b"x").unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
 
         let result = scan_fixture(root);
-        assert!(result.error_count >= 2, "errors: {}", result.error_count);
+        let expected_floor = if created_bad { 2 } else { 1 };
+        assert!(
+            result.error_count >= expected_floor,
+            "errors: {} (created_bad: {created_bad})",
+            result.error_count
+        );
         assert!(!result.issues.is_empty());
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -605,6 +613,10 @@ mod tests {
         let result = scan_fixture(temp.path());
         let root = result.index.root().unwrap();
         assert!(root.apparent >= 8 * 1024 * 1024);
+        // APFS volumes (and some CI scratch disks) may allocate the full range for a file
+        // written past a hole, so `st_blocks` can equal the apparent size. Only assert the
+        // sparse behaviour where the filesystem is known to punch holes.
+        #[cfg(not(target_os = "macos"))]
         assert!(root.size < root.apparent);
     }
 
