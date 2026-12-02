@@ -2,8 +2,8 @@
 name = "disktree-tui"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
-description = "A keyboard-first terminal disk-space explorer with a nested treemap"
+rust-version = "1.100.1"
+description = "A keyboard and mouse friendly terminal disk-space explorer with a nested treemap"
 license = "MIT"
 
 [dependencies]
