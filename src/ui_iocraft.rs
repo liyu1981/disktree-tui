@@ -55,6 +55,18 @@ pub struct StatusBarProps {
     pub app: Option<Arc<Mutex<App>>>,
 }
 
+/// Props for list view.
+#[derive(Props, Default)]
+pub struct ListViewProps {
+    pub app: Option<Arc<Mutex<App>>>,
+}
+
+/// Props for breadcrumbs.
+#[derive(Props, Default)]
+pub struct BreadcrumbsProps {
+    pub app: Option<Arc<Mutex<App>>>,
+}
+
 /// Status of a button click.
 #[derive(Default, Copy, Clone, PartialEq)]
 pub enum StatusAction {
@@ -65,6 +77,14 @@ pub enum StatusAction {
     Filter,
     Help,
     Quit,
+}
+
+/// Current UI view mode.
+#[derive(Default, Copy, Clone, PartialEq)]
+pub enum ViewMode {
+    #[default]
+    Map,
+    List,
 }
 
 /// Root component: owns the `App` state and runs the render loop.
@@ -141,7 +161,7 @@ fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> 
                 Text(content: "  ", color: Color::White)
             }
             Box(flex_direction: FlexDirection::Row, height: 1, padding_left: 1, padding_right: 1) {
-                Text(content: " / filter… ", color: Color::DarkGrey)
+                Breadcrumbs(app: Some(app.clone()))
                 Box(flex_direction: FlexDirection::Row) {
                     MetricTab(app: Some(app.clone()), metric: Metric::Disk, label: "Disk")
                     MetricTab(app: Some(app.clone()), metric: Metric::Apparent, label: "Apparent")
@@ -208,8 +228,7 @@ fn Sidebar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
 
 /// A sidebar tab button.
 #[component]
-fn TabButton(hooks: Hooks, props: &TabButtonProps) -> impl Into<AnyElement<'static>> {
-    let _hooks = hooks;
+fn TabButton(_hooks: Hooks, props: &TabButtonProps) -> impl Into<AnyElement<'static>> {
     let _label = props.label;
     let handler = move |_| {};
 
@@ -229,8 +248,20 @@ fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     element! {
         Box(flex_direction: FlexDirection::Column, height: 100pct, padding_left: 1, padding_right: 1) {
             Box(height: 100pct, border_style: BorderStyle::Round) {
-                TreemapCanvas(app: app.clone())
+                Treemap(app: Some(app.clone()))
             }
+        }
+    }
+}
+
+/// Treemap visualization - draws tiles using iocraft Canvas API with squarify layout.
+#[component]
+fn Treemap(_hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+
+    element! {
+        Box(height: 100pct, border_style: BorderStyle::Round) {
+            TreemapCanvas(app: app.clone())
         }
     }
 }
@@ -259,14 +290,16 @@ impl Component for TreemapCanvas {
         let mut canvas = drawer.canvas();
 
         // Clear background
-        canvas.set_background_color(0, 0, size.width as usize, size.height as usize, Color::Black);
+        canvas.set_background_color(
+            0,
+            0,
+            size.width as usize,
+            size.height as usize,
+            Color::Black,
+        );
 
-        // Get tiles from map_nodes
-        let tiles: Vec<&TileNode> = app
-            .map_nodes
-            .iter()
-            .filter(|t| t.id >= 0)
-            .collect();
+        // Get tiles from map_nodes via the projection
+        let tiles: Vec<&TileNode> = app.map_nodes.iter().filter(|t| t.id >= 0).collect();
 
         if tiles.is_empty() {
             canvas.set_text(1, 1, "No data", CanvasTextStyle::default());
@@ -326,16 +359,19 @@ impl Component for TreemapCanvas {
                 } else {
                     name.to_string()
                 };
-                let text_color = if is_marked { Color::Black } else { Color::White };
+                let text_color = if is_marked {
+                    Color::Black
+                } else {
+                    Color::White
+                };
                 let mut text_style = CanvasTextStyle::default();
                 text_style.color = Some(text_color);
-                text_style.weight = if is_selected { Weight::Bold } else { Weight::Normal };
-                canvas.set_text(
-                    (x + 1) as isize,
-                    y as isize,
-                    &display,
-                    text_style,
-                );
+                text_style.weight = if is_selected {
+                    Weight::Bold
+                } else {
+                    Weight::Normal
+                };
+                canvas.set_text((x + 1) as isize, y as isize, &display, text_style);
             }
 
             x += tile_w;
@@ -405,6 +441,47 @@ fn StatusButton(hooks: Hooks, props: &StatusButtonProps) -> impl Into<AnyElement
     element! {
         Button(handler: handler, has_focus: false) {
             Text(content: props.label)
+        }
+    }
+}
+
+/// Breadcrumbs: clickable path navigation.
+#[component]
+fn Breadcrumbs(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+
+    let ancestors = app.lock().unwrap().ancestors();
+
+    let mut crumbs: Vec<AnyElement<'static>> = Vec::new();
+    for (i, (label, id)) in ancestors.iter().enumerate() {
+        let app = props.app.clone().unwrap();
+        let id = *id;
+        let label = label.clone();
+        let handler = move |_| {
+            let mut app = app.lock().unwrap();
+            app.navigate_to(id);
+        };
+        if i > 0 {
+            crumbs.push(
+                element! {
+                    Text(content: " > ", color: Color::DarkGrey)
+                }
+                .into(),
+            );
+        }
+        crumbs.push(
+            element! {
+                Button(handler: handler, has_focus: false) {
+                    Text(content: format!(" {} ", label), color: Color::White)
+                }
+            }
+            .into(),
+        );
+    }
+
+    element! {
+        Box(flex_direction: FlexDirection::Row, height: 1, padding_left: 0, padding_right: 0) {
+            #(crumbs)
         }
     }
 }
