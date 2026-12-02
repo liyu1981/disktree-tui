@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
+use std::time::Duration;
 
 use crate::app::{App, HitAction, HitRegion};
 use crate::model::{Category, Metric, Node, NodeKind, format_bytes, format_count, format_metric};
@@ -518,15 +519,35 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16
             x += 3;
         }
 
-        // Draw "Copy path" button after the breadcrumbs.
+        // Show a tick for a short time after copying, then restore the copy icon.
+        let copy_show_tick = app
+            .copy_icon_reset_at
+            .map(|shown_at| shown_at.elapsed() < Duration::from_secs(2))
+            .unwrap_or(false);
+        let copy_label = if copy_show_tick { " ✓ " } else { " ⧉ " };
+        let copy_width = copy_label.width() as u16;
+        if x + copy_width <= end {
+            let copy_style = Style::default()
+                .fg(theme.accent)
+                .bg(theme.panel)
+                .add_modifier(Modifier::BOLD);
+            buf.set_stringn(x, y, copy_label, copy_width as usize, copy_style);
+            app.hit_regions.push((
+                Rect { x, y, width: copy_width, height: 1 },
+                HitAction::CopyPath,
+            ));
+            x += copy_width + 1;
+        }
+
+        // Go-parent button after the copy button.
         if x + 2 < end {
-            let copy_label = " ⧉ ";
-            let copy_width = copy_label.width() as u16;
-            if x + copy_width <= end {
-                buf.set_stringn(x, y, copy_label, copy_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
+            let parent_label = " ↑ ";
+            let parent_width = parent_label.width() as u16;
+            if x + parent_width <= end {
+                buf.set_stringn(x, y, parent_label, parent_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
                 app.hit_regions.push((
-                    Rect { x, y, width: copy_width, height: 1 },
-                    HitAction::CopyPath,
+                    Rect { x, y, width: parent_width, height: 1 },
+                    HitAction::GoParent,
                 ));
             }
         }
@@ -1515,9 +1536,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     if app.map_zoom() > 1.0 && app.state.view == "map" {
         left.push_str(&format!(" · {}%", (app.map_zoom() * 100.0).round()));
     }
-    let message = if let Some(toast) = &app.pending_toast {
-        toast.clone()
-    } else if app.message.is_empty() {
+    let message = if app.message.is_empty() {
         app.error_log
             .last()
             .cloned()

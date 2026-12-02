@@ -4,7 +4,7 @@ assertion_line: 169
 expression: "render(&mut app, 120, 40)"
 ---
 " disktree-tui   fixture                                                                          Disk  Apparent  Files  "
-"  fixture ⧉                                                             20.0 KB · 4 files · depth 2    / filter…        "
+"  fixture ⧉   ↑                                                         20.0 KB · 4 files · depth 2    / filter…        "
 "─────────────────────╭ Help ──────────────────────────────────────────────────────────────────────╮─────────────────────"
 "╭ MAP · fixture ─────│Navigation                                                                  │tails · Disk ───────╮"
 "│▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│  arrows/hjkl     move selection (spatial in the map)                       │tems                │"
