@@ -513,9 +513,34 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16
         if !is_last {
             let sep = " › ";
             if x + 3 <= end {
-                buf.set_stringn(x, y, sep, 3, Style::default().fg(theme.line));
+                buf.set_stringn(x, y, sep, 3, Style::default().fg(theme.accent_dim));
             }
             x += 3;
+        }
+
+        // Draw "Go parent" and "Copy path" buttons after the breadcrumbs.
+        if x + 2 < end {
+            let parent_label = " ↑ ";
+            let parent_width = parent_label.width() as u16;
+            if x + parent_width <= end {
+                buf.set_stringn(x, y, parent_label, parent_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
+                app.hit_regions.push((
+                    Rect { x, y, width: parent_width, height: 1 },
+                    HitAction::GoParent,
+                ));
+                x += parent_width + 1;
+            }
+        }
+        if x + 2 < end {
+            let copy_label = " ⧉ ";
+            let copy_width = copy_label.width() as u16;
+            if x + copy_width <= end {
+                buf.set_stringn(x, y, copy_label, copy_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
+                app.hit_regions.push((
+                    Rect { x, y, width: copy_width, height: 1 },
+                    HitAction::CopyPath,
+                ));
+            }
         }
     }
 }

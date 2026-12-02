@@ -103,6 +103,10 @@ pub enum HitAction {
     ListRow(usize),
     /// A breadcrumb segment.
     Breadcrumb(NodeId),
+    /// Go to the parent directory.
+    GoParent,
+    /// Copy the current directory path to the clipboard.
+    CopyPath,
     /// A metric tab in the header (0 = disk, 1 = apparent, 2 = files).
     MetricTab(u8),
     /// Focus the filter field in the header.
@@ -1300,6 +1304,17 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn copy_current_path(&mut self) {
+        let path = self.current_path();
+        let delivered = write_clipboard(&path.display().to_string());
+        self.message = if delivered {
+            format!("Copied {} (OSC 52 clipboard).", path.display())
+        } else {
+            format!("Clipboard unavailable; current path: {}", path.display())
+        };
+        self.dirty = true;
+    }
+
     pub fn open_review(&mut self) {
         if self.removal.is_some() {
             self.message = "Removal in progress; please wait.".to_string();
@@ -1746,6 +1761,8 @@ impl App {
             HitAction::ListRow(index) | HitAction::SidebarRow(index) => self.click_list_row(index),
             HitAction::Breadcrumb(id) => self.navigate_to(id),
             HitAction::MetricTab(index) => self.set_metric_index(index),
+            HitAction::GoParent => self.go_parent(),
+            HitAction::CopyPath => self.copy_current_path(),
             HitAction::FilterOpen => self.open_filter(),
             HitAction::FilterClear => self.clear_filter(),
             HitAction::SidebarTab(page) => self.sidebar_page = page,

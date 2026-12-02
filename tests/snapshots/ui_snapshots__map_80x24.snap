@@ -1,9 +1,10 @@
 ---
 source: tests/ui_snapshots.rs
+assertion_line: 120
 expression: "render(&mut app, 80, 24)"
 ---
 " disktree-tui   fixture                                  Disk  Apparent  Files  "
-"  fixture                                                      / filter…        "
+"  fixture ↑   ⧉                                                / filter…        "
 "────────────────────────────────────────────────────────────────────────────────"
 "╭ MAP · fixture ───────────────────────────────────────────────────────────────╮"
 "│▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│"
