@@ -8,7 +8,11 @@ use crate::model::Metric;
 #[command(
     name = "disktree-tui",
     version,
-    about = "A keyboard-first terminal disk-space explorer"
+    about = "a keyboard and mouse friendly terminal disk space explorer\n\n\
+        dtui is a terminal disk-space explorer with a nested treemap: scan a directory,\n\
+        see what is large, mark items, review the full paths, and move them to the\n\
+        system Trash without leaving the terminal.\n\n\
+        GitHub: https://github.com/liyu1981/disktree-tui"
 )]
 pub struct Cli {
     /// Directory to scan (default: saved path, $DISKTREE_ROOT, or $HOME)
