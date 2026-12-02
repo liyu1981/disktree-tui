@@ -25,7 +25,20 @@ case "$(uname -s)" in
   *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 
-ASSET="dtui-${TAG}-${ARCH}-${PLATFORM}.tar.gz"
+ASSET_SUFFIX="${ARCH}-${PLATFORM}.tar.gz"
+
+# Resolve the `latest` tag to a concrete version, because the release assets embed the tag
+# (dtui-<tag>-<target>.tar.gz). `releases/latest/download/...` won't find a versioned name.
+if [ "$TAG" = "latest" ]; then
+  TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+  if [ -z "$TAG" ]; then
+    echo "Could not resolve the latest release tag for ${REPO}." >&2
+    exit 1
+  fi
+fi
+
+ASSET="dtui-${TAG}-${ASSET_SUFFIX}"
 URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 
 mkdir -p "$INSTALL_DIR"

@@ -61,9 +61,9 @@ jobs:
       - name: Package
         run: |
           set -eu
-          name="disktree-tui-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="dtui-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/disktree-tui" "dist/$name/"
+          cp "target/${{ matrix.target }}/release/dtui" "dist/$name/"
           cp README.md LICENSE NOTICE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
