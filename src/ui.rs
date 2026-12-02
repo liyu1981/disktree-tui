@@ -42,6 +42,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(review) = &app.review {
         draw_review(frame, area, &theme, review, &mut app.hit_regions);
     }
+    if let Some(trash) = &app.trash {
+        draw_trash(frame, area, &theme, trash, &mut app.hit_regions);
+    }
     if let Some(confirm) = &app.confirm {
         draw_confirm(frame, area, &theme, confirm, &mut app.hit_regions);
     }
@@ -1563,6 +1566,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
                 (" Enter open ", HitAction::StatusEnter),
                 (" Space mark ", HitAction::StatusSpace),
                 (" R review ", HitAction::StatusR),
+                (" T Trash ", HitAction::StatusTrash),
                 (" / Filter ", HitAction::StatusFilter),
                 (" ? Help ", HitAction::StatusHelp),
                 (" Q Quit ", HitAction::StatusQuit),
@@ -1573,6 +1577,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
                 (" Enter open ", HitAction::StatusEnter),
                 (" Space mark ", HitAction::StatusSpace),
                 (" R review ", HitAction::StatusR),
+                (" T Trash ", HitAction::StatusTrash),
                 (" / Filter ", HitAction::StatusFilter),
                 (" ? Help ", HitAction::StatusHelp),
                 (" Q Quit ", HitAction::StatusQuit),
@@ -1810,16 +1815,13 @@ fn draw_review(
             theme.muted
         }),
     )));
-    if let Some(input) = &review.confirm_input {
-        lines.push(Line::from(vec![
-            Span::styled("Type DELETE to confirm: ", Style::default().fg(theme.text)),
-            Span::styled(
-                format!("{}▏", input.text),
-                Style::default()
-                    .fg(theme.danger)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
+    if review.confirm_input.is_some() {
+        lines.push(Line::from(Span::styled(
+            "Press Enter to confirm, or Esc to cancel.",
+            Style::default()
+                .fg(theme.danger)
+                .add_modifier(Modifier::BOLD),
+        )));
     } else if let Some(error) = &review.error {
         lines.push(Line::from(Span::styled(
             truncate(error, inner.width as usize),
@@ -1832,19 +1834,27 @@ fn draw_review(
     let actions_y = inner.bottom().saturating_sub(1);
     frame.render_widget(Paragraph::new(lines), inner);
 
-    if review.confirm_input.is_none() && review.error.is_none() && inner.height >= 4 {
-        let chips: Vec<(&str, HitAction)> = match review.mode {
-            RemovalMode::Trash => vec![
-                (" x exclude ", HitAction::ReviewExclude),
-                (" Enter Move to Trash ", HitAction::ReviewTrash),
-                (" D Permanent ", HitAction::ReviewPermanent),
-                (" Esc back ", HitAction::ReviewBack),
-            ],
-            RemovalMode::Permanent => vec![
-                (" x exclude ", HitAction::ReviewExclude),
-                (" D Permanent ", HitAction::ReviewPermanent),
-                (" Esc back ", HitAction::ReviewBack),
-            ],
+    if review.error.is_none() && inner.height >= 4 {
+        let confirming = review.confirm_input.is_some();
+        let chips: Vec<(&str, HitAction)> = if confirming {
+            vec![
+                (" Enter delete ", HitAction::ReviewDeleteConfirm),
+                (" Esc cancel ", HitAction::ReviewDeleteCancel),
+            ]
+        } else {
+            match review.mode {
+                RemovalMode::Trash => vec![
+                    (" x exclude ", HitAction::ReviewExclude),
+                    (" Enter Move to Trash ", HitAction::ReviewTrash),
+                    (" D Permanent ", HitAction::ReviewPermanent),
+                    (" Esc back ", HitAction::ReviewBack),
+                ],
+                RemovalMode::Permanent => vec![
+                    (" x exclude ", HitAction::ReviewExclude),
+                    (" D Permanent ", HitAction::ReviewPermanent),
+                    (" Esc back ", HitAction::ReviewBack),
+                ],
+            }
         };
         let buf = frame.buffer_mut();
         let mut x = inner.x;
@@ -1853,7 +1863,7 @@ fn draw_review(
             if x + width > inner.right() {
                 break;
             }
-            let primary = index == 1;
+            let primary = index == 1 && !confirming;
             let style = if primary {
                 Style::default()
                     .fg(theme.bg)
@@ -1862,6 +1872,11 @@ fn draw_review(
                     } else {
                         theme.accent
                     })
+                    .add_modifier(Modifier::BOLD)
+            } else if confirming && index == 0 {
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.danger)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.muted)
@@ -1900,13 +1915,16 @@ fn draw_confirm(
     );
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let lines = vec![
+    let typed = confirm.kind.requires_word();
+    let mut lines = vec![
         Line::from(Span::styled(
             truncate(&confirm.message, inner.width as usize),
             Style::default().fg(theme.text),
         )),
         Line::from(""),
-        Line::from(vec![
+    ];
+    if typed {
+        lines.push(Line::from(vec![
             Span::styled(
                 format!("Type {} to confirm: ", confirm.kind.word()),
                 Style::default().fg(theme.text),
@@ -1917,15 +1935,25 @@ fn draw_confirm(
                     .fg(theme.danger)
                     .add_modifier(Modifier::BOLD),
             ),
-        ]),
-    ];
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "Press Enter to confirm, or Esc to cancel.",
+            Style::default().fg(theme.muted),
+        )));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 
     let y = inner.bottom().saturating_sub(1);
     let buf = frame.buffer_mut();
     let mut x = inner.x;
+    let confirm_label = if typed {
+        " Enter confirm "
+    } else {
+        " Enter empty "
+    };
     for (label, action, primary) in [
-        (" Enter confirm ", HitAction::ConfirmSubmit, true),
+        (confirm_label, HitAction::ConfirmSubmit, true),
         (" Esc cancel ", HitAction::ConfirmCancel, false),
     ] {
         let width = label.width() as u16;
@@ -1951,6 +1979,136 @@ fn draw_confirm(
             action,
         ));
         x += width + 1;
+    }
+}
+
+fn draw_trash(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    trash: &crate::app::TrashView,
+    hits: &mut Vec<HitRegion>,
+) {
+    let width = area.width.saturating_sub(6).clamp(46, 88);
+    let max_h = area.height.saturating_sub(2).max(10);
+    let want = (trash.summary.entries.len() as u16).saturating_add(7);
+    let height = want.min(max_h).max(10);
+    let popup = centered(area, width, height);
+    opaque(frame, popup, theme);
+    // Swallow clicks anywhere while the dialog is open, then let the popup's own buttons win
+    // (they are pushed later, so reverse hit-testing finds them first).
+    hits.push((area, HitAction::Swallow));
+    hits.push((popup, HitAction::Swallow));
+
+    let border = theme.info;
+    let title = format!(
+        " Trash · {} item(s) · {} ",
+        trash.summary.items,
+        format_bytes(trash.summary.total_size)
+    );
+    let block = dialog_block(theme, border, title_line(&title, border));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 4 {
+        return;
+    }
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if trash.summary.entries.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "The Trash is empty.",
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::BOLD),
+        )));
+        frame.render_widget(Paragraph::new(lines), inner);
+    } else {
+        lines.push(Line::from(Span::styled(
+            "What is in the Trash:",
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::BOLD),
+        )));
+        // Reserve one row for the actions at the bottom.
+        let visible = inner.height.saturating_sub(2) as usize;
+        let last = trash.summary.entries.len().saturating_sub(1);
+        let max_scroll = last.saturating_sub(visible.saturating_sub(1));
+        let scroll = trash.scroll.min(max_scroll);
+        let size_col = 10usize;
+        for entry in trash.summary.entries.iter().skip(scroll).take(visible) {
+            let size = if entry.size > 0 {
+                format_bytes(entry.size)
+            } else if entry.is_dir {
+                "folder".to_string()
+            } else {
+                "0 B".to_string()
+            };
+            let name_w = (inner.width as usize).saturating_sub(size_col + 3);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if entry.is_dir { "▸ " } else { "· " }.to_string(),
+                    Style::default().fg(if entry.is_dir {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    }),
+                ),
+                Span::styled(
+                    pad_trunc(&entry.name, name_w),
+                    Style::default().fg(theme.text),
+                ),
+                Span::styled(
+                    format!("{:>width$}", size, width = size_col),
+                    Style::default().fg(theme.muted),
+                ),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+
+    let y = inner.bottom().saturating_sub(1);
+    let buf = frame.buffer_mut();
+    let mut x = inner.x;
+    for (label, action, primary) in [
+        (" Enter Empty Trash ", HitAction::TrashEmpty, true),
+        (" Esc close ", HitAction::TrashClose, false),
+    ] {
+        let w = label.width() as u16;
+        if x + w > inner.right() {
+            break;
+        }
+        let style = if primary {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.danger)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        buf.set_stringn(x, y, label, w as usize, style);
+        hits.push((
+            Rect {
+                x,
+                y,
+                width: w,
+                height: 1,
+            },
+            action,
+        ));
+        x += w + 1;
+    }
+    if inner.width > 44 {
+        let hint = " j/k scroll ";
+        let hw = hint.width() as u16;
+        if inner.right() > hw {
+            buf.set_stringn(
+                inner.right().saturating_sub(hw),
+                y,
+                hint,
+                hw as usize,
+                Style::default().fg(theme.muted),
+            );
+        }
     }
 }
 
@@ -2290,8 +2448,8 @@ fn draw_help(
         Line::from("  u / U           unmark selection / clear all marks"),
         Line::from("  R               review marked items"),
         Line::from("  Enter           move reviewed items to Trash"),
-        Line::from("  D               permanent deletion (type DELETE)"),
-        Line::from("  E               empty the Trash (type EMPTY)"),
+        Line::from("  D               permanent deletion (confirm with Enter)"),
+        Line::from("  T / E           view the Trash and empty it"),
         Line::from(""),
         section("Scan and clipboard"),
         Line::from("  p / Ctrl+L      scan another path"),

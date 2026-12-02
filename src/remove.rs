@@ -562,25 +562,104 @@ fn open_dir(path: &Path) -> Result<std::os::fd::OwnedFd> {
     .with_context(|| format!("cannot open {}", path.display()))
 }
 
-/// Linux: list and purge the user's Trash. macOS: ask Finder to empty the Trash.
+/// One item in the system Trash, shown in the Trash dialog.
 #[derive(Clone, Debug)]
-pub struct TrashSummary {
-    pub items: usize,
+pub struct TrashEntry {
+    pub name: String,
+    /// Where the item lived before it was trashed, when the platform reports it.
+    pub original: Option<PathBuf>,
+    /// Best-effort bytes on disk (0 when unknown, e.g. a folder of unknown size).
+    pub size: u64,
+    pub is_dir: bool,
 }
 
+/// What is currently in the user's Trash: the entries plus a rolled-up size.
+#[derive(Clone, Debug, Default)]
+pub struct TrashSummary {
+    pub items: usize,
+    pub entries: Vec<TrashEntry>,
+    pub total_size: u64,
+}
+
+/// Linux: list and purge the user's Trash. macOS: read `~/.Trash` and ask Finder to empty it.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn trash_summary() -> Result<TrashSummary> {
     let items = trash::os_limited::list().context("list Trash")?;
-    Ok(TrashSummary { items: items.len() })
+    let mut entries = Vec::with_capacity(items.len());
+    let mut total_size = 0u64;
+    for item in &items {
+        let (size, is_dir) = match trash::os_limited::metadata(item) {
+            Ok(meta) => match meta.size {
+                trash::TrashItemSize::Bytes(bytes) => (bytes, false),
+                trash::TrashItemSize::Entries(_) => (0, true),
+            },
+            Err(_) => (0, false),
+        };
+        total_size = total_size.saturating_add(size);
+        entries.push(TrashEntry {
+            name: item.name.to_string_lossy().to_string(),
+            original: Some(item.original_path()),
+            size,
+            is_dir,
+        });
+    }
+    entries.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+    Ok(TrashSummary {
+        items: entries.len(),
+        entries,
+        total_size,
+    })
 }
 
 #[cfg(target_os = "macos")]
 pub fn trash_summary() -> Result<TrashSummary> {
     let trash_dir = dirs_trash()?;
-    let items = fs::read_dir(&trash_dir)
-        .map(|entries| entries.flatten().count())
-        .unwrap_or(0);
-    Ok(TrashSummary { items })
+    let mut entries = Vec::new();
+    let mut total_size = 0u64;
+    if let Ok(read) = fs::read_dir(&trash_dir) {
+        for entry in read.flatten() {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).ok();
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let size = trash_path_size(&path);
+            total_size = total_size.saturating_add(size);
+            entries.push(TrashEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                original: None,
+                size,
+                is_dir,
+            });
+        }
+    }
+    entries.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+    Ok(TrashSummary {
+        items: entries.len(),
+        entries,
+        total_size,
+    })
+}
+
+/// Bytes on disk for a path, walking directories without following symlinks.
+#[cfg(target_os = "macos")]
+fn trash_path_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return 0;
+    }
+    if file_type.is_dir() {
+        let mut total = 0u64;
+        if let Ok(read) = fs::read_dir(path) {
+            for entry in read.flatten() {
+                total = total.saturating_add(trash_path_size(&entry.path()));
+            }
+        }
+        total
+    } else {
+        meta.blocks().saturating_mul(512)
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

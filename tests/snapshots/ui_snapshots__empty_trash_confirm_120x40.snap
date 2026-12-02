@@ -1,6 +1,6 @@
 ---
 source: tests/ui_snapshots.rs
-assertion_line: 262
+assertion_line: 261
 expression: "render(&mut app, 120, 40)"
 ---
 " disktree-tui   fixture                                                                          Disk  Apparent  Files  "
@@ -19,14 +19,14 @@ expression: "render(&mut app, 120, 40)"
 "│                                                                                  ││                                  │"
 "│                                                                                  ││                                  │"
 "│                     ╭  Empty Trash  ───────────────────────────────────────────────────────────╮                     │"
-"│                     │This permanently removes 7 item(s) from the Trash. Type EMPTY to confirm. │                     │"
+"│                     │Empty the Trash? This permanently deletes 7 item(s) (2.3 MB).             │                     │"
 "│                     │                                                                          │                     │"
-"│                     │Type EMPTY to confirm: EM▏                                                │                     │"
+"│                     │Press Enter to confirm, or Esc to cancel.                                 │                     │"
 "│                     │                                                                          │                     │"
 "│                     │                                                                          │                     │"
 "│▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│                                                                          │                     │"
 "│ target              │                                                                          │                     │"
-"│                     │ Enter confirm   Esc cancel                                               │                     │"
+"│                     │ Enter empty   Esc cancel                                                 │                     │"
 "│ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╰──────────────────────────────────────────────────────────────────────────╯                     │"
 "│  big.bin                                                 8.0 KB                  ││                                  │"
 "│  Builds · 1 files                                                                ││                                  │"
@@ -42,4 +42,4 @@ expression: "render(&mut app, 120, 40)"
 "│                                                                                  ││                                  │"
 "│ 1M   10M   100M   1G   4G   10G+                                                 ││                                  │"
 "╰──────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────╯"
-" READY  Scan complete.                                  Enter open   Space mark   R review   / Filter   ? Help   Q Quit "
+" READY  Scan complete.                        Enter open   Space mark   R review   T Trash   / Filter   ? Help   Q Quit "

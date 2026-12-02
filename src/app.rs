@@ -41,6 +41,12 @@ pub struct ReviewState {
     pub error: Option<String>,
 }
 
+/// Trash dialog state: a snapshot of what is in the system Trash, plus scroll offset.
+pub struct TrashView {
+    pub summary: remove::TrashSummary,
+    pub scroll: usize,
+}
+
 impl ReviewState {
     pub fn new(items: Vec<Mark>) -> Self {
         Self {
@@ -137,7 +143,15 @@ pub enum HitAction {
     ReviewExclude,
     ReviewTrash,
     ReviewPermanent,
+    /// Confirm/cancel the armed permanent-deletion step.
+    ReviewDeleteConfirm,
+    ReviewDeleteCancel,
     ReviewBack,
+    /// Status bar button: open the Trash dialog.
+    StatusTrash,
+    /// Trash dialog actions.
+    TrashEmpty,
+    TrashClose,
     /// Confirmation modal actions.
     ConfirmSubmit,
     ConfirmCancel,
@@ -229,6 +243,15 @@ pub enum ConfirmKind {
 }
 
 impl ConfirmKind {
+    /// Whether confirming requires typing [`word`](Self::word). Emptying the Trash is a simple
+    /// click-or-Enter confirmation; service prompts that need a deliberate typed word would
+    /// return `true` here.
+    pub fn requires_word(self) -> bool {
+        match self {
+            ConfirmKind::EmptyTrash { .. } => false,
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             ConfirmKind::EmptyTrash { .. } => "EMPTY",
@@ -336,6 +359,8 @@ pub struct App {
     pub marks: Marks,
     pub review: Option<ReviewState>,
     pub confirm: Option<ConfirmState>,
+    /// The Trash dialog: a live listing of what is in the system Trash.
+    pub trash: Option<TrashView>,
     pub removal: Option<RemovalHandle>,
     pub removal_progress: Option<RemovalSnapshot>,
     pub removal_result: Option<RemovalReport>,
@@ -406,6 +431,7 @@ impl App {
             marks: Marks::default(),
             review: None,
             confirm: None,
+            trash: None,
             removal: None,
             removal_progress: None,
             removal_result: None,
@@ -854,6 +880,10 @@ impl App {
             self.handle_review_key(key);
             return;
         }
+        if self.trash.is_some() {
+            self.handle_trash_key(key);
+            return;
+        }
         if self.path_input.is_some() {
             self.handle_path_input(key);
             return;
@@ -999,7 +1029,7 @@ impl App {
             KeyCode::Char('u') => self.unmark_selection(),
             KeyCode::Char('U') => self.clear_marks(),
             KeyCode::Char('R') => self.open_review(),
-            KeyCode::Char('E') => self.open_empty_trash(),
+            KeyCode::Char('E') | KeyCode::Char('T') => self.open_trash(),
             KeyCode::Char('y') => self.copy_selected_path(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.zoom_map_in(),
             KeyCode::Char('-') if !alt => self.zoom_map_out(),
@@ -1347,6 +1377,88 @@ impl App {
         self.dirty = true;
     }
 
+    /// Open the Trash dialog: a live listing of what is currently in the system Trash.
+    pub fn open_trash(&mut self) {
+        if self.removal.is_some() {
+            self.message = "Removal in progress; please wait.".to_string();
+            return;
+        }
+        match remove::trash_summary() {
+            Ok(summary) => {
+                self.message = if summary.items == 0 {
+                    "The Trash is empty.".to_string()
+                } else {
+                    format!(
+                        "Trash: {} item(s) · {}",
+                        summary.items,
+                        format_bytes(summary.total_size)
+                    )
+                };
+                self.trash = Some(TrashView { summary, scroll: 0 });
+            }
+            Err(error) => {
+                self.message = format!("Cannot read the Trash: {error}");
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn handle_trash_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(last) = self
+            .trash
+            .as_ref()
+            .map(|t| t.summary.entries.len().saturating_sub(1))
+        else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('T') | KeyCode::Char('E') => {
+                self.trash = None;
+                self.message = "Trash closed.".to_string();
+            }
+            KeyCode::Char('c') if ctrl => {
+                self.trash = None;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = (trash.scroll + 1).min(last);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = trash.scroll.saturating_sub(1);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = (trash.scroll + 10).min(last);
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = trash.scroll.saturating_sub(10);
+                }
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = 0;
+                }
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if let Some(trash) = self.trash.as_mut() {
+                    trash.scroll = last;
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('x') => {
+                // Ask for the typed EMPTY confirmation; the confirm modal draws on top.
+                self.open_empty_trash();
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     pub fn open_empty_trash(&mut self) {
         if self.removal.is_some() {
             self.message = "Removal in progress; please wait.".to_string();
@@ -1354,20 +1466,21 @@ impl App {
         }
         match remove::trash_summary() {
             Ok(summary) => {
-                self.confirm = Some(ConfirmState {
-                    kind: ConfirmKind::EmptyTrash {
-                        items: summary.items,
-                    },
-                    input: InputState::new(""),
-                    message: if summary.items == 0 {
-                        "The Trash is already empty. Type EMPTY to refresh.".to_string()
-                    } else {
-                        format!(
-                            "This permanently removes {} item(s) from the Trash. Type EMPTY to confirm.",
-                            summary.items
-                        )
-                    },
-                });
+                if summary.items == 0 {
+                    self.message = "The Trash is already empty.".to_string();
+                } else {
+                    self.confirm = Some(ConfirmState {
+                        kind: ConfirmKind::EmptyTrash {
+                            items: summary.items,
+                        },
+                        input: InputState::new(""),
+                        message: format!(
+                            "Empty the Trash? This permanently deletes {} item(s) ({}).",
+                            summary.items,
+                            format_bytes(summary.total_size)
+                        ),
+                    });
+                }
             }
             Err(error) => {
                 self.message = format!("Cannot read the Trash: {error}");
@@ -1496,31 +1609,21 @@ impl App {
             return;
         };
         if let Some(_input) = review.confirm_input.as_ref() {
-            // Typed DELETE confirmation for permanent removal.
+            // Permanent-removal confirmation: Enter (or a click) confirms, Esc cancels. No typed
+            // word is required.
             match key.code {
                 KeyCode::Esc => {
                     review.confirm_input = None;
                     review.mode = RemovalMode::Trash;
                 }
                 KeyCode::Enter => {
-                    let typed = review
-                        .confirm_input
-                        .as_ref()
-                        .map(|input| input.text.clone())
-                        .unwrap_or_default();
-                    if typed == "DELETE" {
-                        review.mode = RemovalMode::Permanent;
-                        self.start_removal(RemovalMode::Permanent);
-                        self.dirty = true;
-                        return;
-                    }
-                    review.message_wrong_word("DELETE");
+                    review.confirm_input = None;
+                    review.mode = RemovalMode::Permanent;
+                    self.start_removal(RemovalMode::Permanent);
+                    self.dirty = true;
+                    return;
                 }
-                _ => {
-                    if let Some(input) = review.confirm_input.as_mut() {
-                        edit_input(input, key);
-                    }
-                }
+                _ => {}
             }
             self.dirty = true;
             return;
@@ -1563,7 +1666,7 @@ impl App {
     }
 
     fn handle_confirm_input(&mut self, key: KeyEvent) {
-        let Some(confirm) = self.confirm.as_mut() else {
+        let Some(kind) = self.confirm.as_ref().map(|confirm| confirm.kind) else {
             return;
         };
         match key.code {
@@ -1571,17 +1674,25 @@ impl App {
                 self.confirm = None;
             }
             KeyCode::Enter => {
-                let typed = confirm.input.text.clone();
-                if typed != confirm.kind.word() {
-                    confirm.message = format!("Type {} exactly to confirm.", confirm.kind.word());
-                    self.dirty = true;
-                    return;
+                if kind.requires_word() {
+                    let typed = self
+                        .confirm
+                        .as_ref()
+                        .map(|confirm| confirm.input.text.clone())
+                        .unwrap_or_default();
+                    if typed != kind.word() {
+                        if let Some(confirm) = self.confirm.as_mut() {
+                            confirm.message = format!("Type {} exactly to confirm.", kind.word());
+                        }
+                        self.dirty = true;
+                        return;
+                    }
                 }
-                let kind = confirm.kind;
                 self.confirm = None;
                 match kind {
                     ConfirmKind::EmptyTrash { .. } => match remove::empty_trash() {
                         Ok(()) => {
+                            self.trash = None;
                             self.message = "Trash emptied.".to_string();
                             self.disk = platform::disk_space(&self.root_path()).ok();
                         }
@@ -1592,8 +1703,11 @@ impl App {
                 }
             }
             _ => {
-                let input = &mut confirm.input;
-                edit_input(input, key);
+                if kind.requires_word()
+                    && let Some(confirm) = self.confirm.as_mut()
+                {
+                    edit_input(&mut confirm.input, key);
+                }
             }
         }
         self.dirty = true;
@@ -1718,9 +1832,12 @@ impl App {
                             | HitAction::StatusHelp
                             | HitAction::StatusQuit
                             | HitAction::StatusCancelScan
+                            | HitAction::StatusTrash
                             | HitAction::FilterClear
                             | HitAction::ReviewPermanent
                             | HitAction::ReviewExclude
+                            | HitAction::ReviewDeleteConfirm
+                            | HitAction::ReviewDeleteCancel
                             | HitAction::ReviewBack
                     )
                 };
@@ -1828,9 +1945,28 @@ impl App {
             HitAction::ReviewExclude => self.review_exclude_click(),
             HitAction::ReviewTrash => self.review_confirm_click(false),
             HitAction::ReviewPermanent => self.review_confirm_click(true),
+            HitAction::ReviewDeleteConfirm => {
+                if let Some(review) = self.review.as_mut() {
+                    review.confirm_input = None;
+                    review.mode = RemovalMode::Permanent;
+                }
+                self.start_removal(RemovalMode::Permanent);
+            }
+            HitAction::ReviewDeleteCancel => {
+                if let Some(review) = self.review.as_mut() {
+                    review.confirm_input = None;
+                    review.mode = RemovalMode::Trash;
+                }
+            }
             HitAction::ReviewBack => {
                 self.review = None;
                 self.message = "Review closed; marks kept.".to_string();
+            }
+            HitAction::StatusTrash => self.open_trash(),
+            HitAction::TrashEmpty => self.open_empty_trash(),
+            HitAction::TrashClose => {
+                self.trash = None;
+                self.message = "Trash closed.".to_string();
             }
             HitAction::ConfirmSubmit => self.confirm_submit(),
             HitAction::ConfirmCancel => self.confirm = None,
@@ -1958,7 +2094,7 @@ impl App {
             return;
         };
         let kind = confirm.kind;
-        if confirm.input.text != kind.word() {
+        if kind.requires_word() && confirm.input.text != kind.word() {
             if let Some(confirm) = self.confirm.as_mut() {
                 confirm.message = format!("Type {} exactly to confirm.", kind.word());
             }
@@ -1968,6 +2104,7 @@ impl App {
         match kind {
             ConfirmKind::EmptyTrash { .. } => match remove::empty_trash() {
                 Ok(()) => {
+                    self.trash = None;
                     self.message = "Trash emptied.".to_string();
                     self.disk = platform::disk_space(&self.root_path()).ok();
                 }

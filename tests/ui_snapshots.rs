@@ -245,7 +245,7 @@ fn review_permanent_120x40() {
     app.open_review();
     if let Some(review) = app.review.as_mut() {
         review.mode = disktree_tui::remove::RemovalMode::Permanent;
-        review.confirm_input = Some(disktree_tui::app::InputState::new("DEL"));
+        review.confirm_input = Some(disktree_tui::app::InputState::new(""));
     }
     insta::assert_snapshot!("review_permanent_120x40", render(&mut app, 120, 40));
 }
@@ -255,9 +255,8 @@ fn empty_trash_confirm_120x40() {
     let (_dir, mut app) = fixture();
     app.confirm = Some(disktree_tui::app::ConfirmState {
         kind: disktree_tui::app::ConfirmKind::EmptyTrash { items: 7 },
-        input: disktree_tui::app::InputState::new("EM"),
-        message: "This permanently removes 7 item(s) from the Trash. Type EMPTY to confirm."
-            .to_string(),
+        input: disktree_tui::app::InputState::new(""),
+        message: "Empty the Trash? This permanently deletes 7 item(s) (2.3 MB).".to_string(),
     });
     insta::assert_snapshot!("empty_trash_confirm_120x40", render(&mut app, 120, 40));
 }
@@ -307,4 +306,53 @@ fn narrow_sidebar_overlay_80x24() {
     app.state.view = "list".to_string();
     app.state.sidebar_overlay = true;
     insta::assert_snapshot!("narrow_sidebar_overlay_80x24", render(&mut app, 80, 24));
+}
+
+#[test]
+fn trash_120x40() {
+    use disktree_tui::app::TrashView;
+    use disktree_tui::remove::{TrashEntry, TrashSummary};
+
+    let (_dir, mut app) = fixture();
+    let entries = vec![
+        TrashEntry {
+            name: "old-build".to_string(),
+            original: Some(std::path::PathBuf::from("/home/user/project")),
+            size: 2_400_000,
+            is_dir: true,
+        },
+        TrashEntry {
+            name: "notes.txt".to_string(),
+            original: Some(std::path::PathBuf::from("/home/user")),
+            size: 1_024,
+            is_dir: false,
+        },
+        TrashEntry {
+            name: "screenshot.png".to_string(),
+            original: None,
+            size: 48_512,
+            is_dir: false,
+        },
+    ];
+    let total_size = entries.iter().map(|e| e.size).sum();
+    let summary = TrashSummary {
+        items: entries.len(),
+        entries,
+        total_size,
+    };
+    app.trash = Some(TrashView { summary, scroll: 0 });
+    insta::assert_snapshot!("trash_120x40", render(&mut app, 120, 40));
+}
+
+#[test]
+fn trash_empty_120x40() {
+    use disktree_tui::app::TrashView;
+    use disktree_tui::remove::TrashSummary;
+
+    let (_dir, mut app) = fixture();
+    app.trash = Some(TrashView {
+        summary: TrashSummary::default(),
+        scroll: 0,
+    });
+    insta::assert_snapshot!("trash_empty_120x40", render(&mut app, 120, 40));
 }
