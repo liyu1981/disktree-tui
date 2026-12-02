@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::Rect;
 
 use crate::cli::Options;
 use crate::index::Index;
 use crate::map::{LayoutCache, LayoutKey, MapProjection};
 use crate::marks::{Mark, MarkOutcome, Marks};
-use crate::model::{Metric, Node, NodeId, format_bytes};
+use crate::model::{Metric, Node, NodeId, Rect, format_bytes};
 use crate::platform::{self, DiskSpace};
 use crate::remove::{
     self, Identity, RemovalHandle, RemovalItem, RemovalMode, RemovalReport, RemovalSnapshot,
@@ -1070,7 +1069,7 @@ impl App {
     }
 
     /// Switch the active metric and rebuild the views.
-    fn set_metric(&mut self, metric: Metric) {
+    pub fn set_metric(&mut self, metric: Metric) {
         if metric == self.state.metric {
             return;
         }
@@ -1087,7 +1086,7 @@ impl App {
     }
 
     /// Focus the header's filter field, pre-filled with the applied filter.
-    fn open_filter(&mut self) {
+    pub fn open_filter(&mut self) {
         if self.filter_input.is_none() {
             self.filter_input = Some(InputState::new(self.filter.clone().unwrap_or_default()));
             self.dirty = true;
@@ -2279,4 +2278,3 @@ mod tests {
         assert_eq!(input.text, "日本");
     }
 }
-

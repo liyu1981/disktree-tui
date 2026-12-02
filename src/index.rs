@@ -165,7 +165,10 @@ impl Index {
             drop(stmt);
             self.apply_reduce(rows)?;
         }
-        self.conn.lock().unwrap().execute_batch("PRAGMA shrink_memory;")?;
+        self.conn
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA shrink_memory;")?;
         Ok(())
     }
 
@@ -197,7 +200,9 @@ impl Index {
 
     pub fn node(&self, id: NodeId) -> Result<Option<Node>> {
         let node = self
-.conn.lock().unwrap()
+            .conn
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT id, parent, name, kind, size, apparent, files, modified, category
                  FROM nodes WHERE id = ?1",
@@ -218,7 +223,9 @@ impl Index {
         let mut current = id;
         for _ in 0..4096 {
             let Some((parent, name)) = self
-.conn.lock().unwrap()
+                .conn
+                .lock()
+                .unwrap()
                 .query_row(
                     "SELECT parent, name FROM nodes WHERE id = ?1",
                     params![current],
@@ -288,9 +295,11 @@ impl Index {
             true,
             false,
         );
-        let count: i64 = self
-.conn.lock().unwrap()
-            .query_row(&sql, params_from_iter(values.iter()), |row| row.get(0))?;
+        let count: i64 =
+            self.conn
+                .lock()
+                .unwrap()
+                .query_row(&sql, params_from_iter(values.iter()), |row| row.get(0))?;
         Ok(count.max(0) as u64)
     }
 
@@ -358,11 +367,11 @@ impl Index {
 
     /// Total number of directory nodes in the index (the whole tree, not just one level).
     pub fn directory_count(&self) -> Result<u64> {
-        let count: i64 =
-            self.conn.lock().unwrap()
-                .query_row("SELECT COUNT(*) FROM nodes WHERE kind = 0", [], |row| {
-                    row.get(0)
-                })?;
+        let count: i64 = self.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM nodes WHERE kind = 0",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(count.max(0) as u64)
     }
 
@@ -386,15 +395,17 @@ impl Index {
             sql.push(')');
             values.push(Value::Text(filter.to_string()));
         }
-        let totals = self
-.conn.lock().unwrap()
-            .query_row(&sql, params_from_iter(values.iter()), |row| {
-                Ok(Totals {
-                    size: row.get::<_, i64>(0)? as u64,
-                    apparent: row.get::<_, i64>(1)? as u64,
-                    files: row.get::<_, i64>(2)? as u64,
-                })
-            })?;
+        let totals =
+            self.conn
+                .lock()
+                .unwrap()
+                .query_row(&sql, params_from_iter(values.iter()), |row| {
+                    Ok(Totals {
+                        size: row.get::<_, i64>(0)? as u64,
+                        apparent: row.get::<_, i64>(1)? as u64,
+                        files: row.get::<_, i64>(2)? as u64,
+                    })
+                })?;
         Ok(totals)
     }
 
@@ -565,7 +576,9 @@ impl Index {
         for component in relative.components() {
             let name = component.as_os_str().to_string_lossy().to_string();
             let next: Option<NodeId> = self
-.conn.lock().unwrap()
+                .conn
+                .lock()
+                .unwrap()
                 .query_row(
                     "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
                     params![current, name],
@@ -589,7 +602,9 @@ impl Index {
         for component in relative.components() {
             let name = component.as_os_str().to_string_lossy().to_string();
             let next: Option<NodeId> = self
-.conn.lock().unwrap()
+                .conn
+                .lock()
+                .unwrap()
                 .query_row(
                     "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
                     params![current, name],

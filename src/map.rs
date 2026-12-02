@@ -1,10 +1,7 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use ratatui::layout::Rect;
-
-use crate::model::{Metric, NodeId};
+use crate::model::{Metric, NodeId, Rect};
 use crate::treemap::{Tile, TileNode, layout};
 
 /// A treemap projection state: the fit layout plus the zoom/pan camera.
@@ -246,11 +243,11 @@ pub struct LayoutInput<'a> {
 /// Small single-entry cache so draw calls never recompute a layout that is already on screen.
 #[derive(Default)]
 pub struct LayoutCache {
-    entries: RefCell<HashMap<LayoutKey, Rc<Vec<Tile>>>>,
+    entries: Mutex<HashMap<LayoutKey, Arc<Vec<Tile>>>>,
 }
 
 impl LayoutCache {
-    pub fn get(&self, key: LayoutKey, input: LayoutInput<'_>) -> Rc<Vec<Tile>> {
+    pub fn get(&self, key: LayoutKey, input: LayoutInput<'_>) -> Arc<Vec<Tile>> {
         let LayoutInput {
             area,
             nodes,
@@ -259,15 +256,17 @@ impl LayoutCache {
             metric,
             cell_aspect,
         } = input;
-        if let Some(tiles) = self.entries.borrow().get(&key) {
-            return Rc::clone(tiles);
+        let entries = self.entries.lock().unwrap();
+        if let Some(tiles) = entries.get(&key) {
+            return Arc::clone(tiles);
         }
-        let tiles = Rc::new(layout(area, nodes, dir, depth, metric, cell_aspect));
-        let mut entries = self.entries.borrow_mut();
+        drop(entries);
+        let tiles = Arc::new(layout(area, nodes, dir, depth, metric, cell_aspect));
+        let mut entries = self.entries.lock().unwrap();
         if entries.len() >= 8 {
             entries.clear();
         }
-        entries.insert(key, Rc::clone(&tiles));
+        entries.insert(key, Arc::clone(&tiles));
         tiles
     }
 }

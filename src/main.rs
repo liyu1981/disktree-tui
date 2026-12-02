@@ -1,17 +1,15 @@
-use std::io::stdout;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
-use crossterm::execute;
+
 use disktree_tui::app::App;
 use disktree_tui::cli::{Cli, Options};
 use disktree_tui::scan::{self, ScanOptions, ScanProgress, scan_summary};
-use disktree_tui::ui;
+use disktree_tui::ui_iocraft::DtuiApp;
+use iocraft::prelude::*;
 
 fn main() -> Result<()> {
     let options = Options::from_cli(Cli::parse());
@@ -19,60 +17,28 @@ fn main() -> Result<()> {
         return run_scan_only(&options);
     }
 
-    let term = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term))?;
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&term))?;
-
-    let mut terminal = ratatui::try_init()?;
-    if options.mouse {
-        execute!(stdout(), EnableMouseCapture)?;
-    }
-    let _ = execute!(stdout(), crossterm::terminal::SetTitle("dtui"));
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("dtui"));
 
     let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture);
-        ratatui::restore();
+    std::panic::set_hook(std::boxed::Box::new(move |info| {
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
         default_hook(info);
     }));
 
-    let mut app = App::new(options);
-    let result = run(&mut terminal, &mut app, &term);
+    let app = App::new(options);
+    let app = Arc::new(Mutex::new(app));
 
-    if let Some(scan) = &app.scan {
+    let mut element = element! { DtuiApp(app: app.clone()) };
+
+    let result = futures::executor::block_on(element.fullscreen());
+
+    if let Some(scan) = &app.lock().unwrap().scan {
         scan.progress.cancel();
     }
-    let _ = app.save_state();
-    let _ = execute!(stdout(), DisableMouseCapture);
-    // Restore the user's shell title before leaving the alternate screen.
-    let _ = execute!(stdout(), crossterm::terminal::SetTitle(""));
-    ratatui::try_restore()?;
-    result
-}
-
-fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App, term: &AtomicBool) -> Result<()> {
-    loop {
-        app.tick();
-        if app.dirty {
-            terminal.draw(|frame| ui::draw(frame, app))?;
-            app.dirty = false;
-        }
-        if let Some(title) = app.take_title() {
-            execute!(stdout(), crossterm::terminal::SetTitle(title))?;
-        }
-        if app.should_quit || term.load(Ordering::Relaxed) {
-            break;
-        }
-        if event::poll(Duration::from_millis(50))? {
-            match event::read()? {
-                Event::Key(key) => app.on_key(key),
-                Event::Mouse(mouse) => app.on_mouse(mouse),
-                Event::Resize(_, _) => app.dirty = true,
-                _ => {}
-            }
-        }
-    }
-    Ok(())
+    let _ = app.lock().unwrap().save_state();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
+    result.map_err(|e| anyhow::anyhow!(e).context("iocraft UI failed"))
 }
 
 fn run_scan_only(options: &Options) -> Result<()> {

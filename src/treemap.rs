@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ratatui::layout::Rect;
+use crate::model::Rect;
 
 use crate::model::{Category, Metric, NodeId, NodeKind};
 
@@ -497,9 +497,9 @@ mod layout_tests {
         // No two top-level tiles may overlap.
         for (index, a) in tiles.iter().enumerate() {
             for b in tiles.iter().skip(index + 1) {
-                let overlap = a.rect.intersection(b.rect);
+                let overlap = a.rect.intersection(&b.rect);
                 assert!(
-                    overlap.width == 0 || overlap.height == 0,
+                    overlap.map_or(true, |o| o.width == 0 || o.height == 0),
                     "overlap {:?} {:?}",
                     a.rect,
                     b.rect

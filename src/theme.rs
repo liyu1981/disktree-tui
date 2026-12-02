@@ -1,4 +1,4 @@
-use ratatui::style::Color;
+use iocraft::Color;
 
 use crate::model::{Category, Metric, NodeKind};
 
@@ -29,36 +29,128 @@ impl Default for Theme {
 impl Theme {
     pub fn dark() -> Self {
         Self {
-            bg: Color::Rgb(7, 7, 8),
-            panel: Color::Rgb(16, 16, 18),
-            panel_alt: Color::Rgb(20, 20, 22),
-            line: Color::Rgb(41, 41, 45),
-            text: Color::Rgb(237, 237, 240),
-            muted: Color::Rgb(133, 133, 143),
-            accent: Color::Rgb(101, 241, 147),
-            accent_dim: Color::Rgb(50, 125, 87),
-            amber: Color::Rgb(255, 211, 108),
-            danger: Color::Rgb(255, 107, 107),
-            info: Color::Rgb(114, 164, 182),
-            selection_bg: Color::Rgb(27, 42, 32),
+            bg: Color::Rgb { r: 7, g: 7, b: 8 },
+            panel: Color::Rgb {
+                r: 16,
+                g: 16,
+                b: 18,
+            },
+            panel_alt: Color::Rgb {
+                r: 20,
+                g: 20,
+                b: 22,
+            },
+            line: Color::Rgb {
+                r: 41,
+                g: 41,
+                b: 45,
+            },
+            text: Color::Rgb {
+                r: 237,
+                g: 237,
+                b: 240,
+            },
+            muted: Color::Rgb {
+                r: 133,
+                g: 133,
+                b: 143,
+            },
+            accent: Color::Rgb {
+                r: 101,
+                g: 241,
+                b: 147,
+            },
+            accent_dim: Color::Rgb {
+                r: 50,
+                g: 125,
+                b: 87,
+            },
+            amber: Color::Rgb {
+                r: 255,
+                g: 211,
+                b: 108,
+            },
+            danger: Color::Rgb {
+                r: 255,
+                g: 107,
+                b: 107,
+            },
+            info: Color::Rgb {
+                r: 114,
+                g: 164,
+                b: 182,
+            },
+            selection_bg: Color::Rgb {
+                r: 27,
+                g: 42,
+                b: 32,
+            },
         }
     }
 
     /// Light terminal background: dark text, saturated accents.
     pub fn light() -> Self {
         Self {
-            bg: Color::Rgb(250, 250, 252),
-            panel: Color::Rgb(240, 240, 245),
-            panel_alt: Color::Rgb(232, 232, 238),
-            line: Color::Rgb(198, 198, 208),
-            text: Color::Rgb(24, 24, 28),
-            muted: Color::Rgb(104, 104, 116),
-            accent: Color::Rgb(23, 138, 74),
-            accent_dim: Color::Rgb(120, 196, 154),
-            amber: Color::Rgb(178, 110, 0),
-            danger: Color::Rgb(190, 34, 34),
-            info: Color::Rgb(50, 106, 140),
-            selection_bg: Color::Rgb(220, 238, 226),
+            bg: Color::Rgb {
+                r: 250,
+                g: 250,
+                b: 252,
+            },
+            panel: Color::Rgb {
+                r: 240,
+                g: 240,
+                b: 245,
+            },
+            panel_alt: Color::Rgb {
+                r: 232,
+                g: 232,
+                b: 238,
+            },
+            line: Color::Rgb {
+                r: 198,
+                g: 198,
+                b: 208,
+            },
+            text: Color::Rgb {
+                r: 24,
+                g: 24,
+                b: 28,
+            },
+            muted: Color::Rgb {
+                r: 104,
+                g: 104,
+                b: 116,
+            },
+            accent: Color::Rgb {
+                r: 23,
+                g: 138,
+                b: 74,
+            },
+            accent_dim: Color::Rgb {
+                r: 120,
+                g: 196,
+                b: 154,
+            },
+            amber: Color::Rgb {
+                r: 178,
+                g: 110,
+                b: 0,
+            },
+            danger: Color::Rgb {
+                r: 190,
+                g: 34,
+                b: 34,
+            },
+            info: Color::Rgb {
+                r: 50,
+                g: 106,
+                b: 140,
+            },
+            selection_bg: Color::Rgb {
+                r: 220,
+                g: 238,
+                b: 226,
+            },
         }
     }
 
@@ -66,16 +158,16 @@ impl Theme {
         Self {
             bg: Color::Black,
             panel: Color::Black,
-            panel_alt: Color::DarkGray,
-            line: Color::DarkGray,
+            panel_alt: Color::DarkGrey,
+            line: Color::DarkGrey,
             text: Color::White,
-            muted: Color::Gray,
+            muted: Color::Grey,
             accent: Color::Green,
             accent_dim: Color::Green,
             amber: Color::Yellow,
             danger: Color::Red,
             info: Color::Cyan,
-            selection_bg: Color::DarkGray,
+            selection_bg: Color::DarkGrey,
         }
     }
 
@@ -84,15 +176,15 @@ impl Theme {
             bg: Color::Black,
             panel: Color::Black,
             panel_alt: Color::Black,
-            line: Color::Gray,
+            line: Color::Grey,
             text: Color::White,
-            muted: Color::Gray,
+            muted: Color::Grey,
             accent: Color::White,
-            accent_dim: Color::Gray,
+            accent_dim: Color::Grey,
             amber: Color::White,
             danger: Color::White,
-            info: Color::Gray,
-            selection_bg: Color::DarkGray,
+            info: Color::Grey,
+            selection_bg: Color::DarkGrey,
         }
     }
 
@@ -124,25 +216,81 @@ impl Theme {
 
     pub fn category_color(category: Category) -> Color {
         match category {
-            Category::Code => Color::Rgb(71, 125, 224),
-            Category::Git => Color::Rgb(230, 88, 131),
-            Category::Caches => Color::Rgb(233, 182, 77),
-            Category::Builds => Color::Rgb(67, 205, 161),
-            Category::Toolchains => Color::Rgb(158, 203, 78),
-            Category::AgentData => Color::Rgb(227, 139, 81),
-            Category::Media => Color::Rgb(170, 110, 229),
-            Category::Documents => Color::Rgb(114, 164, 182),
-            Category::Synced => Color::Rgb(66, 185, 198),
-            Category::Other => Color::Rgb(98, 109, 129),
+            Category::Code => Color::Rgb {
+                r: 71,
+                g: 125,
+                b: 224,
+            },
+            Category::Git => Color::Rgb {
+                r: 230,
+                g: 88,
+                b: 131,
+            },
+            Category::Caches => Color::Rgb {
+                r: 233,
+                g: 182,
+                b: 77,
+            },
+            Category::Builds => Color::Rgb {
+                r: 67,
+                g: 205,
+                b: 161,
+            },
+            Category::Toolchains => Color::Rgb {
+                r: 158,
+                g: 203,
+                b: 78,
+            },
+            Category::AgentData => Color::Rgb {
+                r: 227,
+                g: 139,
+                b: 81,
+            },
+            Category::Media => Color::Rgb {
+                r: 170,
+                g: 110,
+                b: 229,
+            },
+            Category::Documents => Color::Rgb {
+                r: 114,
+                g: 164,
+                b: 182,
+            },
+            Category::Synced => Color::Rgb {
+                r: 66,
+                g: 185,
+                b: 198,
+            },
+            Category::Other => Color::Rgb {
+                r: 98,
+                g: 109,
+                b: 129,
+            },
         }
     }
 
     pub fn kind_color(kind: NodeKind) -> Color {
         match kind {
-            NodeKind::Directory => Color::Rgb(101, 241, 147),
-            NodeKind::File => Color::Rgb(237, 237, 240),
-            NodeKind::Symlink => Color::Rgb(114, 164, 182),
-            NodeKind::Other => Color::Rgb(133, 133, 143),
+            NodeKind::Directory => Color::Rgb {
+                r: 101,
+                g: 241,
+                b: 147,
+            },
+            NodeKind::File => Color::Rgb {
+                r: 237,
+                g: 237,
+                b: 240,
+            },
+            NodeKind::Symlink => Color::Rgb {
+                r: 114,
+                g: 164,
+                b: 182,
+            },
+            NodeKind::Other => Color::Rgb {
+                r: 133,
+                g: 133,
+                b: 143,
+            },
         }
     }
 
@@ -163,22 +311,30 @@ impl Theme {
 
     pub fn text_on(bg: Color) -> Color {
         match bg {
-            Color::Rgb(r, g, b) => {
+            Color::Rgb { r, g, b } => {
                 let luma = 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
                 if luma > 150.0 {
-                    Color::Rgb(10, 10, 12)
+                    Color::Rgb {
+                        r: 10,
+                        g: 10,
+                        b: 12,
+                    }
                 } else {
-                    Color::Rgb(240, 240, 244)
+                    Color::Rgb {
+                        r: 240,
+                        g: 240,
+                        b: 244,
+                    }
                 }
             }
-            Color::White | Color::Yellow | Color::Cyan | Color::LightGreen => Color::Black,
+            Color::White | Color::Yellow | Color::Cyan | Color::Green => Color::Black,
             _ => Color::White,
         }
     }
 }
 
 fn rgb((r, g, b): (u8, u8, u8)) -> Color {
-    Color::Rgb(r, g, b)
+    Color::Rgb { r, g, b }
 }
 
 fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {

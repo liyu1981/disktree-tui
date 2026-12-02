@@ -7,11 +7,14 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crossterm::event::KeyEventKind;
 use iocraft::prelude::*;
 
 use crate::app::App;
+use crate::model::Metric;
 
 /// Props shared by UI components: a reference to the application state.
+#[derive(Props)]
 pub struct AppProps {
     pub app: Option<Arc<Mutex<App>>>,
 }
@@ -22,27 +25,153 @@ impl Default for AppProps {
     }
 }
 
-unsafe impl Props for AppProps {}
+/// Props for a metric tab button.
+#[derive(Props)]
+pub struct MetricTabProps {
+    pub app: Option<Arc<Mutex<App>>>,
+    pub metric: Metric,
+    pub label: &'static str,
+}
 
-/// Root component: owns the `App` state and renders the full UI.
-#[component]
-pub fn DtuiApp(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
-    let app = props.app.as_ref().unwrap().clone();
-    hooks.use_terminal_events(|_event| {});
-
-    element! {
-        Box(flex_direction: FlexDirection::Column, height: 100pct) {
-            TopBar(app: app.clone())
-            Body(app: app.clone())
-            StatusBar(app: app.clone())
+impl Default for MetricTabProps {
+    fn default() -> Self {
+        Self {
+            app: None,
+            metric: Metric::default(),
+            label: "",
         }
     }
 }
 
-/// Top bar: app title, breadcrumb area, metric tabs, filter.
+/// Props for a status bar button.
+#[derive(Props)]
+pub struct StatusButtonProps {
+    pub app: Option<Arc<Mutex<App>>>,
+    pub action: StatusAction,
+    pub label: &'static str,
+}
+
+impl Default for StatusButtonProps {
+    fn default() -> Self {
+        Self {
+            app: None,
+            action: StatusAction::default(),
+            label: "",
+        }
+    }
+}
+
+/// Props for a sidebar tab button.
+#[derive(Props)]
+pub struct TabButtonProps {
+    pub label: &'static str,
+}
+
+impl Default for TabButtonProps {
+    fn default() -> Self {
+        Self { label: "" }
+    }
+}
+
+/// Props for the treemap.
+#[derive(Props)]
+pub struct TreemapProps {
+    pub app: Option<Arc<Mutex<App>>>,
+}
+
+impl Default for TreemapProps {
+    fn default() -> Self {
+        Self { app: None }
+    }
+}
+
+/// Props for the status bar.
+#[derive(Props)]
+pub struct StatusBarProps {
+    pub app: Option<Arc<Mutex<App>>>,
+}
+
+impl Default for StatusBarProps {
+    fn default() -> Self {
+        Self { app: None }
+    }
+}
+
+/// Status of a button click.
+#[derive(Default, Copy, Clone)]
+pub enum StatusAction {
+    #[default]
+    Enter,
+    Space,
+    R,
+    Filter,
+    Help,
+    Quit,
+}
+
+/// Root component: owns the `App` state and runs the render loop.
 #[component]
-pub fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
-    let _app = props.app.as_ref().unwrap().clone();
+pub fn DtuiApp(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+
+    // Process terminal events (keyboard, mouse, resize)
+    let app_events = app.clone();
+    hooks.use_terminal_events(move |event| {
+        let mut app = match app_events.lock() {
+            Ok(a) => a,
+            Err(_) => return,
+        };
+        match event {
+            TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
+                let crossterm_key = crossterm::event::KeyEvent {
+                    code: key.code,
+                    modifiers: key.modifiers,
+                    kind: key.kind,
+                    state: crossterm::event::KeyEventState::NONE,
+                };
+                app.on_key(crossterm_key);
+            }
+            TerminalEvent::FullscreenMouse(mouse) => {
+                let crossterm_mouse = crossterm::event::MouseEvent {
+                    kind: mouse.kind,
+                    modifiers: mouse.modifiers,
+                    column: mouse.column,
+                    row: mouse.row,
+                };
+                app.on_mouse(crossterm_mouse);
+            }
+            TerminalEvent::Resize(_, _) => {
+                app.dirty = true;
+            }
+            _ => {}
+        }
+    });
+
+    // Periodic tick to update scan progress, removals, etc.
+    let app_tick = app.clone();
+    hooks.use_future(async move {
+        loop {
+            {
+                let mut app = app_tick.lock().unwrap();
+                app.tick();
+            }
+            smol::Timer::after(std::time::Duration::from_millis(50)).await;
+        }
+    });
+
+    element! {
+        Box(flex_direction: FlexDirection::Column, height: 100pct) {
+            TopBar(app: Some(app.clone()))
+            Body(app: Some(app.clone()))
+            StatusBar(app: Some(app.clone()))
+        }
+    }
+}
+
+/// Top bar: app title, breadcrumbs, metric tabs, filter field.
+#[component]
+fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
     let _filter_focused = hooks.use_state(|| false);
 
     element! {
@@ -56,22 +185,29 @@ pub fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'stati
             Box(flex_direction: FlexDirection::Row, height: 1, padding_left: 1, padding_right: 1) {
                 Text(content: " / filter… ", color: Color::DarkGrey)
                 Box(flex_direction: FlexDirection::Row) {
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Box(background_color: Color::DarkGrey) {
-                            Text(content: " Disk ", color: Color::White)
-                        }
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Box(background_color: Color::DarkGrey) {
-                            Text(content: " Apparent ", color: Color::White)
-                        }
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Box(background_color: Color::DarkGrey) {
-                            Text(content: " Files ", color: Color::White)
-                        }
-                    }
+                    MetricTab(app: Some(app.clone()), metric: Metric::Disk, label: "Disk")
+                    MetricTab(app: Some(app.clone()), metric: Metric::Apparent, label: "Apparent")
+                    MetricTab(app: Some(app.clone()), metric: Metric::Files, label: "Files")
                 }
+            }
+        }
+    }
+}
+
+/// A metric tab button.
+#[component]
+fn MetricTab(_hooks: Hooks, props: &MetricTabProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+    let metric = props.metric;
+    let handler = move |_| {
+        let mut app = app.lock().unwrap();
+        app.set_metric(metric.next());
+    };
+
+    element! {
+        Button(handler: handler, has_focus: false) {
+            Box(background_color: Color::DarkGrey) {
+                Text(content: format!(" {} ", props.label), color: Color::White)
             }
         }
     }
@@ -79,15 +215,14 @@ pub fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'stati
 
 /// Body: treemap or list view with sidebar.
 #[component]
-pub fn Body(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
-    let _hooks = hooks;
-    let app = props.app.as_ref().unwrap().clone();
+fn Body(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
 
     element! {
         Box(flex_direction: FlexDirection::Column, height: 100pct) {
             Box(flex_direction: FlexDirection::Row, height: 100pct) {
-                Sidebar(app: app.clone())
-                MainArea(app: app.clone())
+                Sidebar(app: Some(app.clone()))
+                MainArea(app: Some(app.clone()))
             }
         }
     }
@@ -95,22 +230,16 @@ pub fn Body(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
 
 /// Sidebar: Contents / Details / Disk pages.
 #[component]
-pub fn Sidebar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+fn Sidebar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     let _hooks = hooks;
-    let _app = props.app.as_ref().unwrap().clone();
+    let _app = props.app.clone().unwrap();
 
     element! {
         Box(width: 40, flex_direction: FlexDirection::Column, border_style: BorderStyle::Round) {
             Box(flex_direction: FlexDirection::Row, height: 1, padding_left: 1) {
-                Button(handler: move |_| {}, has_focus: false) {
-                    Text(content: " Contents ")
-                }
-                Button(handler: move |_| {}, has_focus: false) {
-                    Text(content: " Details ")
-                }
-                Button(handler: move |_| {}, has_focus: false) {
-                    Text(content: " Disk ")
-                }
+                TabButton(label: "Contents")
+                TabButton(label: "Details")
+                TabButton(label: "Disk")
             }
             Box(height: 100pct, padding_left: 1, padding_right: 1) {
                 Text(content: "Sidebar content")
@@ -119,52 +248,92 @@ pub fn Sidebar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>>
     }
 }
 
+/// A sidebar tab button.
+#[component]
+fn TabButton(hooks: Hooks, props: &TabButtonProps) -> impl Into<AnyElement<'static>> {
+    let _hooks = hooks;
+    let _label = props.label;
+    let handler = move |_| {};
+
+    element! {
+        Button(handler: handler, has_focus: false) {
+            Text(content: format!(" {} ", _label))
+        }
+    }
+}
+
 /// Main area: treemap or list.
 #[component]
-pub fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     let _hooks = hooks;
-    let _app = props.app.as_ref().unwrap().clone();
+    let app = props.app.clone().unwrap();
 
     element! {
         Box(flex_direction: FlexDirection::Column, height: 100pct, padding_left: 1, padding_right: 1) {
             Box(height: 100pct, border_style: BorderStyle::Round) {
-                Text(content: "Map/List content")
+                Treemap(app: Some(app.clone()))
             }
+        }
+    }
+}
+
+/// Treemap visualization.
+#[component]
+fn Treemap(hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
+    let _hooks = hooks;
+    let _app = props.app.clone().unwrap();
+
+    element! {
+        Box(height: 100pct, border_style: BorderStyle::Round) {
+            Text(content: "Treemap visualization")
         }
     }
 }
 
 /// Status bar: mode, marks, message, clickable hint chips.
 #[component]
-pub fn StatusBar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+fn StatusBar(hooks: Hooks, props: &StatusBarProps) -> impl Into<AnyElement<'static>> {
     let _hooks = hooks;
-    let _app = props.app.as_ref().unwrap().clone();
+    let app_ref = props.app.clone().unwrap();
 
     element! {
         Box(height: 1, padding_left: 1, padding_right: 1, border_style: BorderStyle::Round) {
             Box(flex_direction: FlexDirection::Row, height: 1) {
                 Text(content: " READY ", color: Color::DarkGrey)
                 Box(flex_direction: FlexDirection::Row) {
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " Enter open ")
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " Space mark ")
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " R review ")
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " / Filter ")
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " ? Help ")
-                    }
-                    Button(handler: move |_| {}, has_focus: false) {
-                        Text(content: " Q Quit ")
-                    }
+                    StatusButton(app: Some(app_ref.clone()), label: " Enter open ", action: StatusAction::Enter)
+                    StatusButton(app: Some(app_ref.clone()), label: " Space mark ", action: StatusAction::Space)
+                    StatusButton(app: Some(app_ref.clone()), label: " R review ", action: StatusAction::R)
+                    StatusButton(app: Some(app_ref.clone()), label: " / Filter ", action: StatusAction::Filter)
+                    StatusButton(app: Some(app_ref.clone()), label: " ? Help ", action: StatusAction::Help)
+                    StatusButton(app: Some(app_ref.clone()), label: " Q Quit ", action: StatusAction::Quit)
                 }
             }
+        }
+    }
+}
+
+/// A clickable status bar button.
+#[component]
+fn StatusButton(hooks: Hooks, props: &StatusButtonProps) -> impl Into<AnyElement<'static>> {
+    let _hooks = hooks;
+    let app = props.app.clone().unwrap();
+    let action = props.action;
+    let handler = move |_| {
+        let mut app = app.lock().unwrap();
+        match action {
+            StatusAction::Enter => app.enter(),
+            StatusAction::Space => app.toggle_mark(),
+            StatusAction::R => app.open_review(),
+            StatusAction::Filter => app.open_filter(),
+            StatusAction::Help => app.show_help = true,
+            StatusAction::Quit => app.should_quit = true,
+        }
+    };
+
+    element! {
+        Button(handler: handler, has_focus: false) {
+            Text(content: props.label)
         }
     }
 }
