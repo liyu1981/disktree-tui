@@ -41,6 +41,19 @@ pub struct ReviewState {
     pub error: Option<String>,
 }
 
+impl Clone for ReviewState {
+    fn clone(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            focus: self.focus,
+            scroll: self.scroll,
+            mode: self.mode,
+            confirm_input: self.confirm_input.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
 impl ReviewState {
     pub fn new(items: Vec<Mark>) -> Self {
         Self {
@@ -242,6 +255,7 @@ impl ConfirmKind {
     }
 }
 
+#[derive(Clone)]
 pub struct InputState {
     pub text: String,
     pub cursor: usize,
@@ -1376,7 +1390,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn start_removal(&mut self, mode: RemovalMode) {
+    pub fn start_removal(&mut self, mode: RemovalMode) {
         let Some(review) = self.review.take() else {
             return;
         };

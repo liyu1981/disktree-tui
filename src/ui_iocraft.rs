@@ -12,6 +12,7 @@ use iocraft::prelude::*;
 
 use crate::app::App;
 use crate::model::{format_bytes, format_count, Metric, NodeKind};
+use crate::remove::RemovalMode;
 use crate::theme::Theme;
 use crate::treemap::TileNode;
 
@@ -79,13 +80,6 @@ pub enum StatusAction {
     Quit,
 }
 
-/// Current UI view mode.
-#[derive(Default, Copy, Clone, PartialEq)]
-pub enum ViewMode {
-    #[default]
-    Map,
-    List,
-}
 /// Root component: owns the `App` state and runs the render loop.
 #[component]
 pub fn DtuiApp(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
@@ -141,6 +135,7 @@ pub fn DtuiApp(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'stat
             TopBar(app: Some(app.clone()))
             Body(app: Some(app.clone()))
             StatusBar(app: Some(app.clone()))
+            ReviewModal(app: Some(app.clone()))
         }
     }
 }
@@ -176,7 +171,7 @@ fn TopBar(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> 
 fn MetricTab(_hooks: Hooks, props: &MetricTabProps) -> impl Into<AnyElement<'static>> {
     let app = props.app.clone().unwrap();
     let metric = props.metric;
-    let handler = move |_| {
+    let handler = move |_: ()| {
         let mut app = app.lock().unwrap();
         app.set_metric(metric.next());
     };
@@ -228,7 +223,7 @@ fn Sidebar(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
 #[component]
 fn TabButton(_hooks: Hooks, props: &TabButtonProps) -> impl Into<AnyElement<'static>> {
     let _label = props.label;
-    let handler = move |_| {};
+    let handler = move |_: ()| {};
 
     element! {
         Button(handler: handler, has_focus: false) {
@@ -259,18 +254,6 @@ fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
             Box(height: 100pct, border_style: BorderStyle::Round) {
                 #(main_content)
             }
-        }
-    }
-}
-
-/// Treemap visualization - draws tiles using iocraft Canvas API with squarify layout.
-#[component]
-fn Treemap(mut _hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
-    let app = props.app.clone().unwrap();
-
-    element! {
-        Box(height: 100pct, border_style: BorderStyle::Round) {
-            TreemapCanvas(app: app.clone())
         }
     }
 }
@@ -406,7 +389,7 @@ fn ListView(_hooks: Hooks, props: &ListViewProps) -> impl Into<AnyElement<'stati
     };
 
     let items = app_guard.items.clone();
-    let selection = app_guard.selection;
+    let _selection = app_guard.selection;
     let marks = app_guard.marks.clone();
 
     drop(app_guard);
@@ -416,7 +399,6 @@ fn ListView(_hooks: Hooks, props: &ListViewProps) -> impl Into<AnyElement<'stati
         .map(|node| {
             let app = props.app.clone().unwrap();
             let id = node.id;
-            let _is_selected = node.id == selection;
             let is_marked = marks.contains_node(node.id);
 
             let app_for_click = app.clone();
@@ -496,7 +478,7 @@ fn StatusButton(hooks: Hooks, props: &StatusButtonProps) -> impl Into<AnyElement
     let _hooks = hooks;
     let app = props.app.clone().unwrap();
     let action = props.action;
-    let handler = move |_| {
+    let handler = move |_: ()| {
         let mut app = app.lock().unwrap();
         match action {
             StatusAction::Enter => app.enter(),
@@ -527,7 +509,7 @@ fn Breadcrumbs(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>
         let app = props.app.clone().unwrap();
         let id = *id;
         let label = label.clone();
-        let handler = move |_| {
+        let handler = move |_: ()| {
             let mut app = app.lock().unwrap();
             app.navigate_to(id);
         };
@@ -546,6 +528,79 @@ fn Breadcrumbs(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>
     element! {
         Box(flex_direction: FlexDirection::Row, height: 1, padding_left: 0, padding_right: 0) {
             #(crumbs)
+        }
+    }
+}
+
+/// Review modal: shows marked items with Trash/Permanent deletion options.
+#[component]
+fn ReviewModal(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+
+    let review = app.lock().unwrap().review.clone();
+    let review = match review {
+        Some(r) => r,
+        None => return element! {
+            Box(height: 100pct, width: 100pct) {
+                Text(content: "")
+            }
+        },
+    };
+
+    let items: Vec<&crate::marks::Mark> = review.items.iter().collect();
+    let total_size: u64 = items.iter().map(|i| i.size).sum();
+    let total_files: u64 = items.iter().map(|i| i.files).sum();
+
+    let app_for_trash = app.clone();
+    let trash_handler = move |_: ()| {
+        let mut app = app_for_trash.lock().unwrap();
+        app.start_removal(RemovalMode::Trash);
+    };
+
+    let app_for_perm = app.clone();
+    let perm_handler = move |_: ()| {
+        let mut app = app_for_perm.lock().unwrap();
+        app.start_removal(RemovalMode::Permanent);
+    };
+
+    let app_for_close = app.clone();
+    element! {
+        Box(flex_direction: FlexDirection::Column, height: 100pct, width: 100pct) {
+            Box(background_color: Color::DarkGrey) {
+                Text(content: format!(" Review - {} items · {} files · {} ", items.len(), total_files, format_bytes(total_size)), color: Color::White, weight: Weight::Bold)
+            }
+            Box(height: 100pct, padding_left: 1, padding_right: 1) {
+                #(items.iter().map(|item| {
+                    let item_name = item.name();
+                    element! {
+                        Box(flex_direction: FlexDirection::Row, height: 1) {
+                            Text(content: "✓ ", color: Color::Yellow)
+                            Text(content: format!("{:width$}", item_name, width=40), color: Color::White)
+                            Text(content: format!("{:width$}", format_bytes(item.size), width=12), color: Color::Green)
+                        }
+                    }
+                }))
+            }
+            Box(height: 1, padding_left: 1, padding_right: 1) {
+                Box(flex_direction: FlexDirection::Row) {
+                    Button(handler: trash_handler, has_focus: false) {
+                        Box(background_color: Color::Green) {
+                            Text(content: " Enter Move to Trash ", color: Color::Black, weight: Weight::Bold)
+                        }
+                    }
+                    Button(handler: perm_handler, has_focus: false) {
+                        Box(background_color: Color::Red) {
+                            Text(content: " D Permanent ", color: Color::White, weight: Weight::Bold)
+                        }
+                    }
+                    Button(handler: move |_: ()| {
+                        let mut app = app_for_close.lock().unwrap();
+                        app.review = None;
+                    }, has_focus: false) {
+                        Text(content: " Esc back ", color: Color::White)
+                    }
+                }
+            }
         }
     }
 }
