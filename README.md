@@ -17,8 +17,32 @@ terminal.
 
 ## Install
 
+### From source
+
 ```sh
-cargo install --path .        # from a checkout, produces the `dtui` binary
+cargo install --path .   # produces the `dtui` binary
+```
+
+### Prebuilt binaries (one-liners)
+
+Replace `<TAG>` with the release tag (e.g. `v0.1.0`).
+
+**Linux (bash):**
+
+```sh
+TAG=<TAG>; curl -fsSL "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C ~/.local/bin && chmod +x ~/.local/bin/dtui
+```
+
+**macOS (bash):**
+
+```sh
+TAG=<TAG>; curl -fsSL "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-aarch64-apple-darwin.tar.gz" | tar -xz -C ~/.local/bin && chmod +x ~/.local/bin/dtui
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$TAG="<TAG>"; Invoke-WebRequest -Uri "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-x86_64-pc-windows-msvc.zip" -OutFile dtui.zip; Expand-Archive dtui.zip -DestinationPath .; Remove-Item dtui.zip
 ```
 
 Release tarballs for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` are produced by CI for
