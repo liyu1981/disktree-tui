@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use rusqlite::functions::FunctionFlags;
@@ -27,7 +28,7 @@ pub struct NewNode {
 }
 
 pub struct Index {
-    conn: Connection,
+    conn: Mutex<Connection>,
     path: PathBuf,
     _temp: Option<TempDir>,
 }
@@ -39,7 +40,7 @@ impl Index {
             .tempdir()
             .context("create temporary index directory")?;
         let path = temp.path().join("index.sqlite");
-        let conn = Connection::open(&path).context("open temporary index")?;
+        let conn = Mutex::new(Connection::open(&path).context("open temporary index")?);
         init_schema(&conn)?;
         Ok(Self {
             conn,
@@ -50,7 +51,7 @@ impl Index {
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let conn = Connection::open(&path)?;
+        let conn = Mutex::new(Connection::open(&path)?);
         init_schema(&conn)?;
         Ok(Self {
             conn,
@@ -60,7 +61,7 @@ impl Index {
     }
 
     pub fn open_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Mutex::new(Connection::open_in_memory()?);
         init_schema(&conn)?;
         Ok(Self {
             conn,
@@ -71,7 +72,7 @@ impl Index {
 
     /// Create the indexes the UI queries need. Call once after the bulk insert and reduction.
     pub fn finalize(&mut self) -> Result<()> {
-        self.conn.execute_batch(
+        self.conn.lock().unwrap().execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS nodes_parent_name ON nodes(parent, name);
              CREATE INDEX IF NOT EXISTS nodes_parent_size ON nodes(parent, size DESC);
              CREATE INDEX IF NOT EXISTS nodes_parent_apparent ON nodes(parent, apparent DESC);
@@ -91,7 +92,8 @@ impl Index {
         if nodes.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO nodes
@@ -121,11 +123,12 @@ impl Index {
 
     pub fn reduce(&mut self) -> Result<()> {
         if self.path.as_os_str().is_empty() {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, parent, kind, size, apparent, files FROM nodes ORDER BY id DESC",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
+            let rows = {
+                let conn = self.conn.lock().unwrap();
+                let mut stmt = conn.prepare(
+                    "SELECT id, parent, kind, size, apparent, files FROM nodes ORDER BY id DESC",
+                )?;
+                stmt.query_map([], |row| {
                     Ok(RowTotals {
                         id: row.get(0)?,
                         parent: row.get(1)?,
@@ -137,8 +140,8 @@ impl Index {
                         },
                     })
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
             self.apply_reduce(rows)?;
         } else {
             let reader = Connection::open(&self.path)?;
@@ -162,12 +165,13 @@ impl Index {
             drop(stmt);
             self.apply_reduce(rows)?;
         }
-        self.conn.execute_batch("PRAGMA shrink_memory;")?;
+        self.conn.lock().unwrap().execute_batch("PRAGMA shrink_memory;")?;
         Ok(())
     }
 
     fn apply_reduce(&mut self, rows: Vec<RowTotals>) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
         {
             let mut update =
                 tx.prepare("UPDATE nodes SET size = ?1, apparent = ?2, files = ?3 WHERE id = ?4")?;
@@ -193,7 +197,7 @@ impl Index {
 
     pub fn node(&self, id: NodeId) -> Result<Option<Node>> {
         let node = self
-            .conn
+.conn.lock().unwrap()
             .query_row(
                 "SELECT id, parent, name, kind, size, apparent, files, modified, category
                  FROM nodes WHERE id = ?1",
@@ -214,7 +218,7 @@ impl Index {
         let mut current = id;
         for _ in 0..4096 {
             let Some((parent, name)) = self
-                .conn
+.conn.lock().unwrap()
                 .query_row(
                     "SELECT parent, name FROM nodes WHERE id = ?1",
                     params![current],
@@ -261,7 +265,8 @@ impl Index {
             false,
             reverse,
         );
-        let mut stmt = self.conn.prepare(&sql)?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), row_to_node)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -284,7 +289,7 @@ impl Index {
             false,
         );
         let count: i64 = self
-            .conn
+.conn.lock().unwrap()
             .query_row(&sql, params_from_iter(values.iter()), |row| row.get(0))?;
         Ok(count.max(0) as u64)
     }
@@ -354,7 +359,7 @@ impl Index {
     /// Total number of directory nodes in the index (the whole tree, not just one level).
     pub fn directory_count(&self) -> Result<u64> {
         let count: i64 =
-            self.conn
+            self.conn.lock().unwrap()
                 .query_row("SELECT COUNT(*) FROM nodes WHERE kind = 0", [], |row| {
                     row.get(0)
                 })?;
@@ -382,7 +387,7 @@ impl Index {
             values.push(Value::Text(filter.to_string()));
         }
         let totals = self
-            .conn
+.conn.lock().unwrap()
             .query_row(&sql, params_from_iter(values.iter()), |row| {
                 Ok(Totals {
                     size: row.get::<_, i64>(0)? as u64,
@@ -519,7 +524,8 @@ impl Index {
             apparent: node.apparent,
             files: node.files,
         };
-        let tx = self.conn.transaction()?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
         tx.execute(
             "WITH RECURSIVE sub(id) AS (
                  SELECT id FROM nodes WHERE id = ?1
@@ -559,7 +565,7 @@ impl Index {
         for component in relative.components() {
             let name = component.as_os_str().to_string_lossy().to_string();
             let next: Option<NodeId> = self
-                .conn
+.conn.lock().unwrap()
                 .query_row(
                     "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
                     params![current, name],
@@ -583,7 +589,7 @@ impl Index {
         for component in relative.components() {
             let name = component.as_os_str().to_string_lossy().to_string();
             let next: Option<NodeId> = self
-                .conn
+.conn.lock().unwrap()
                 .query_row(
                     "SELECT id FROM nodes WHERE parent = ?1 AND name = ?2",
                     params![current, name],
@@ -602,12 +608,8 @@ impl Index {
         Ok(vec![current])
     }
 
-    pub fn conn(&self) -> &Connection {
-        &self.conn
-    }
-
-    pub fn conn_mut(&mut self) -> &mut Connection {
-        &mut self.conn
+    pub fn conn_mut(&mut self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
     }
 }
 
@@ -619,8 +621,8 @@ struct RowTotals {
     own: Totals,
 }
 
-fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+fn init_schema(conn: &Mutex<Connection>) -> Result<()> {
+    conn.lock().unwrap().execute_batch(
         "PRAGMA page_size = 4096;
          PRAGMA cache_size = -8192;
          PRAGMA temp_store = FILE;
@@ -648,7 +650,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
          -- maintaining four indexes while appending every node dominates scan time.
          ",
     )?;
-    conn.create_scalar_function(
+    conn.lock().unwrap().create_scalar_function(
         "contains_fold",
         2,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,

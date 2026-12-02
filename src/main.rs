@@ -27,7 +27,7 @@ fn main() -> Result<()> {
     if options.mouse {
         execute!(stdout(), EnableMouseCapture)?;
     }
-    let _ = execute!(stdout(), crossterm::terminal::SetTitle("disktree-tui"));
+    let _ = execute!(stdout(), crossterm::terminal::SetTitle("dtui"));
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

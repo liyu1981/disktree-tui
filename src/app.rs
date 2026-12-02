@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ use crate::treemap::TileNode;
 pub struct ScanHandle {
     pub progress: Arc<ScanProgress>,
     rx: Receiver<WorkerEvent>,
-    _join: thread::JoinHandle<()>,
+    _join: Mutex<thread::JoinHandle<()>>,
 }
 
 enum WorkerEvent {
@@ -524,7 +525,7 @@ impl App {
         self.scan = Some(ScanHandle {
             progress,
             rx,
-            _join: join,
+            _join: Mutex::new(join),
         });
         self.dirty = true;
     }
@@ -2278,3 +2279,4 @@ mod tests {
         assert_eq!(input.text, "日本");
     }
 }
+

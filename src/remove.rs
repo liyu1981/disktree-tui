@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -308,7 +309,7 @@ pub struct RemovalSnapshot {
 pub struct RemovalHandle {
     pub progress: Arc<RemovalProgress>,
     rx: Receiver<RemovalReport>,
-    _join: thread::JoinHandle<()>,
+    _join: Mutex<thread::JoinHandle<()>>,
 }
 
 impl RemovalHandle {
@@ -337,7 +338,7 @@ pub fn start(
     RemovalHandle {
         progress,
         rx,
-        _join: join,
+        _join: Mutex::new(join),
     }
 }
 

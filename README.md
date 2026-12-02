@@ -1,6 +1,6 @@
-# dtui
+# Disktree-TUI (`dtui`)
 
-A keyboard-first terminal disk-space explorer with a nested treemap, built with
+A keyboard and mouse friendly terminal based disk-space explorer with a nested treemap, built with
 Rust, [ratatui](https://ratatui.rs/), and crossterm.
 
 `dtui` is a terminal re-imagining of
