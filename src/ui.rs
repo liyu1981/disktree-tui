@@ -3,9 +3,9 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use std::time::Duration;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
-use std::time::Duration;
 
 use crate::app::{App, HitAction, HitRegion};
 use crate::model::{Category, Metric, Node, NodeKind, format_bytes, format_count, format_metric};
@@ -540,7 +540,12 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16
             .add_modifier(Modifier::BOLD);
         buf.set_stringn(x, y, copy_label, copy_width as usize, copy_style);
         app.hit_regions.push((
-            Rect { x, y, width: copy_width, height: 1 },
+            Rect {
+                x,
+                y,
+                width: copy_width,
+                height: 1,
+            },
             HitAction::CopyPath,
         ));
         x += copy_width + 1;
@@ -551,9 +556,23 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16
         let parent_label = " ↑ ";
         let parent_width = parent_label.width() as u16;
         if x + parent_width <= end {
-            buf.set_stringn(x, y, parent_label, parent_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
+            buf.set_stringn(
+                x,
+                y,
+                parent_label,
+                parent_width as usize,
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.panel)
+                    .add_modifier(Modifier::BOLD),
+            );
             app.hit_regions.push((
-                Rect { x, y, width: parent_width, height: 1 },
+                Rect {
+                    x,
+                    y,
+                    width: parent_width,
+                    height: 1,
+                },
                 HitAction::GoParent,
             ));
         }
@@ -1517,7 +1536,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
     let narrow = area.width < 90;
     let status_buttons: Vec<(&str, HitAction)> = match mode {
         "FILTER" => {
-            vec![(" Enter apply ", HitAction::StatusEnter), (" Esc clear ", HitAction::FilterClear)]
+            vec![
+                (" Enter apply ", HitAction::StatusEnter),
+                (" Esc clear ", HitAction::FilterClear),
+            ]
         }
         "REVIEW" => {
             if narrow {
@@ -1572,10 +1594,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
         left.push_str(&format!(" · {}%", (app.map_zoom() * 100.0).round()));
     }
     let message = if app.message.is_empty() {
-        app.error_log
-            .last()
-            .cloned()
-            .unwrap_or_default()
+        app.error_log.last().cloned().unwrap_or_default()
     } else {
         app.message.clone()
     };
@@ -1591,14 +1610,8 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
     let left_text = if message.is_empty() {
         left
     } else {
-        let available_msg = area
-            .width
-            .saturating_sub(left.width() as u16 + 4);
-        format!(
-            "{}  {}",
-            left,
-            truncate(&message, available_msg as usize)
-        )
+        let available_msg = area.width.saturating_sub(left.width() as u16 + 4);
+        format!("{}  {}", left, truncate(&message, available_msg as usize))
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
