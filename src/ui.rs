@@ -1517,43 +1517,43 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
     let narrow = area.width < 90;
     let status_buttons: Vec<(&str, HitAction)> = match mode {
         "FILTER" => {
-            vec![(" Enter ", HitAction::StatusEnter), (" Esc ", HitAction::FilterClear)]
+            vec![(" Enter apply ", HitAction::StatusEnter), (" Esc clear ", HitAction::FilterClear)]
         }
         "REVIEW" => {
             if narrow {
                 vec![
-                    (" Enter ", HitAction::StatusEnter),
-                    (" D ", HitAction::ReviewPermanent),
-                    (" Esc ", HitAction::ReviewBack),
+                    (" Enter confirm ", HitAction::StatusEnter),
+                    (" D permanent ", HitAction::ReviewPermanent),
+                    (" Esc back ", HitAction::ReviewBack),
                 ]
             } else {
                 vec![
-                    (" Enter ", HitAction::StatusEnter),
-                    (" D ", HitAction::ReviewPermanent),
-                    (" x ", HitAction::ReviewExclude),
-                    (" Esc ", HitAction::ReviewBack),
+                    (" Enter confirm ", HitAction::StatusEnter),
+                    (" D permanent ", HitAction::ReviewPermanent),
+                    (" x exclude ", HitAction::ReviewExclude),
+                    (" Esc back ", HitAction::ReviewBack),
                 ]
             }
         }
-        "SCANNING" => vec![(" Esc ", HitAction::StatusCancelScan)],
+        "SCANNING" => vec![(" Esc cancel scan ", HitAction::StatusCancelScan)],
         _ if narrow => {
             vec![
-                (" Enter ", HitAction::StatusEnter),
-                (" Space ", HitAction::StatusSpace),
-                (" R ", HitAction::StatusR),
-                (" / ", HitAction::StatusFilter),
-                (" ? ", HitAction::StatusHelp),
-                (" q ", HitAction::StatusQuit),
+                (" Enter open ", HitAction::StatusEnter),
+                (" Space mark ", HitAction::StatusSpace),
+                (" R review ", HitAction::StatusR),
+                (" / Filter ", HitAction::StatusFilter),
+                (" ? Help ", HitAction::StatusHelp),
+                (" Q Quit ", HitAction::StatusQuit),
             ]
         }
         _ => {
             vec![
-                (" Enter ", HitAction::StatusEnter),
-                (" Space ", HitAction::StatusSpace),
-                (" R ", HitAction::StatusR),
-                (" / ", HitAction::StatusFilter),
-                (" ? ", HitAction::StatusHelp),
-                (" q ", HitAction::StatusQuit),
+                (" Enter open ", HitAction::StatusEnter),
+                (" Space mark ", HitAction::StatusSpace),
+                (" R review ", HitAction::StatusR),
+                (" / Filter ", HitAction::StatusFilter),
+                (" ? Help ", HitAction::StatusHelp),
+                (" Q Quit ", HitAction::StatusQuit),
             ]
         }
     };
@@ -1617,16 +1617,15 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
             break;
         }
         let chip_x = x.saturating_sub(width - 1);
-        buf.set_stringn(
-            chip_x,
-            area.y,
-            label,
-            width as usize,
-            Style::default()
-                .fg(theme.text)
-                .bg(theme.panel_alt)
-                .add_modifier(Modifier::BOLD),
-        );
+        let hovered = app.status_hover == Some(*action);
+        let mut style = Style::default()
+            .fg(theme.text)
+            .bg(theme.panel_alt)
+            .add_modifier(Modifier::BOLD);
+        if hovered {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        buf.set_stringn(chip_x, area.y, label, width as usize, style);
         app.hit_regions.push((
             Rect {
                 x: chip_x,

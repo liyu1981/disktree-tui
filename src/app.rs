@@ -349,6 +349,7 @@ pub struct App {
     title: Option<String>,
     pub copy_icon_reset_at: Option<Instant>,
     pub hover: Option<NodeId>,
+    pub status_hover: Option<HitAction>,
     pub generation: u64,
     pub map_zoom: f64,
     pub map_pan: (f64, f64),
@@ -415,6 +416,7 @@ impl App {
             title: None,
             copy_icon_reset_at: None,
             hover: None,
+            status_hover: None,
             generation: 0,
             map_zoom: 1.0,
             map_pan: (0.0, 0.0),
@@ -1703,6 +1705,37 @@ impl App {
                         self.dirty = true;
                     }
                 } else if self.hover.take().is_some() {
+                    self.dirty = true;
+                }
+                // Track hover over status bar buttons.
+                let is_status_action = |action: HitAction| {
+                    matches!(
+                        action,
+                        HitAction::StatusEnter
+                            | HitAction::StatusSpace
+                            | HitAction::StatusR
+                            | HitAction::StatusFilter
+                            | HitAction::StatusHelp
+                            | HitAction::StatusQuit
+                            | HitAction::StatusCancelScan
+                            | HitAction::FilterClear
+                            | HitAction::ReviewPermanent
+                            | HitAction::ReviewExclude
+                            | HitAction::ReviewBack
+                    )
+                };
+                if let Some(action) = self.hit_at(point) {
+                    if is_status_action(action) {
+                        if self.status_hover != Some(action) {
+                            self.status_hover = Some(action);
+                            self.dirty = true;
+                        }
+                    } else if self.status_hover.is_some() {
+                        self.status_hover = None;
+                        self.dirty = true;
+                    }
+                } else if self.status_hover.is_some() {
+                    self.status_hover = None;
                     self.dirty = true;
                 }
             }
