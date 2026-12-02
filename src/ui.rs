@@ -1535,7 +1535,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
                 ]
             }
         }
-        "SCANNING" => vec![(" Esc ", HitAction::Dismiss)],
+        "SCANNING" => vec![(" Esc ", HitAction::StatusCancelScan)],
         _ if narrow => {
             vec![
                 (" Enter ", HitAction::StatusEnter),

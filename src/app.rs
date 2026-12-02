@@ -119,6 +119,8 @@ pub enum HitAction {
     StatusHelp,
     /// Status bar button: quit the app.
     StatusQuit,
+    /// Status bar button: cancel an in-progress scan.
+    StatusCancelScan,
     /// A metric tab in the header (0 = disk, 1 = apparent, 2 = files).
     MetricTab(u8),
     /// Focus the filter field in the header.
@@ -1814,6 +1816,9 @@ impl App {
             }
             HitAction::StatusQuit => {
                 self.should_quit = true;
+            }
+            HitAction::StatusCancelScan => {
+                self.cancel_scan();
             }
         }
         self.dirty = true;
