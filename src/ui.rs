@@ -518,38 +518,44 @@ fn draw_breadcrumbs(frame: &mut Frame, inner: Rect, app: &mut App, reserved: u16
             }
             x += 3;
         }
+    }
 
-        // Show a tick for a short time after copying, then restore the copy icon.
-        let copy_show_tick = app
-            .copy_icon_reset_at
-            .map(|shown_at| shown_at.elapsed() < Duration::from_secs(2))
-            .unwrap_or(false);
-        let copy_label = if copy_show_tick { " ✓ " } else { " ⧉ " };
-        let copy_width = copy_label.width() as u16;
-        if x + copy_width <= end {
-            let copy_style = Style::default()
-                .fg(theme.accent)
-                .bg(theme.panel)
-                .add_modifier(Modifier::BOLD);
-            buf.set_stringn(x, y, copy_label, copy_width as usize, copy_style);
+    // Separator space before the buttons.
+    if x < end {
+        buf.set_stringn(x, y, " ", 1, Style::default().fg(theme.accent_dim));
+        x += 1;
+    }
+
+    // Copy button: shows tick briefly after click, then restores icon.
+    let copy_show_tick = app
+        .copy_icon_reset_at
+        .map(|shown_at| shown_at.elapsed() < Duration::from_secs(2))
+        .unwrap_or(false);
+    let copy_label = if copy_show_tick { " ✓ " } else { " ⧉ " };
+    let copy_width = copy_label.width() as u16;
+    if x + copy_width <= end {
+        let copy_style = Style::default()
+            .fg(theme.accent)
+            .bg(theme.panel)
+            .add_modifier(Modifier::BOLD);
+        buf.set_stringn(x, y, copy_label, copy_width as usize, copy_style);
+        app.hit_regions.push((
+            Rect { x, y, width: copy_width, height: 1 },
+            HitAction::CopyPath,
+        ));
+        x += copy_width + 1;
+    }
+
+    // Go-parent button after the copy button.
+    if x + 2 < end {
+        let parent_label = " ↑ ";
+        let parent_width = parent_label.width() as u16;
+        if x + parent_width <= end {
+            buf.set_stringn(x, y, parent_label, parent_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
             app.hit_regions.push((
-                Rect { x, y, width: copy_width, height: 1 },
-                HitAction::CopyPath,
+                Rect { x, y, width: parent_width, height: 1 },
+                HitAction::GoParent,
             ));
-            x += copy_width + 1;
-        }
-
-        // Go-parent button after the copy button.
-        if x + 2 < end {
-            let parent_label = " ↑ ";
-            let parent_width = parent_label.width() as u16;
-            if x + parent_width <= end {
-                buf.set_stringn(x, y, parent_label, parent_width as usize, Style::default().fg(theme.accent).bg(theme.panel).add_modifier(Modifier::BOLD));
-                app.hit_regions.push((
-                    Rect { x, y, width: parent_width, height: 1 },
-                    HitAction::GoParent,
-                ));
-            }
         }
     }
 }

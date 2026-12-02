@@ -4,7 +4,7 @@ assertion_line: 76
 expression: "render(&mut app, 120, 40)"
 ---
 " disktree-tui   fixture                                                                          Disk  Apparent  Files  "
-"  fixture ⧉   ↑                                                         20.0 KB · 4 files · depth 2    / filter…        "
+"  fixture  ⧉   ↑                                                        20.0 KB · 4 files · depth 2    / filter…        "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 "╭ LIST · fixture ──────────────────────────────────────────────────────────────────╮╭ Contents · Details · Disk ───────╮"
 "│  NAME                                   SIZE                       %       FILES ││ fixture · 3 items                │"
