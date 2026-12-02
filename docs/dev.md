@@ -17,6 +17,18 @@ The package name is `dtui` but the binary is also named `dtui` via an explicit
 `[[bin]]` entry in `Cargo.toml`, so `cargo install --path .` produces a `dtui`
 executable.
 
+### Git hooks
+
+The repo ships a tracked pre-commit hook that blocks a commit unless
+`cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` both pass.
+Enable it once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Bypass a single commit (emergency only) with `git commit --no-verify`.
+
 ## Development data
 
 `scripts/fake-data.sh` writes a throwaway developer tree that exercises every

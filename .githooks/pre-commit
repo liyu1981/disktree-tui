@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Local pre-commit hook.
+#
+# Blocks the commit unless both checks pass:
+#   * cargo fmt --check
+#   * cargo clippy --all-targets -- -D warnings
+#
+# This file lives under .git/ and is intentionally NOT tracked, so it only
+# affects this clone. Recreate it on a fresh clone.
+#
+# Bypass for an emergency with: git commit --no-verify
+
+set -euo pipefail
+
+# Always run from the repository root, regardless of the caller's cwd.
+cd "$(git rev-parse --show-toplevel)"
+
+echo "pre-commit: cargo fmt --check"
+if ! cargo fmt --check; then
+  echo "pre-commit: formatting check failed." >&2
+  echo "pre-commit: run 'cargo fmt' and re-stage the changes." >&2
+  exit 1
+fi
+
+echo "pre-commit: cargo clippy --all-targets -- -D warnings"
+if ! cargo clippy --all-targets -- -D warnings; then
+  echo "pre-commit: clippy failed (warnings are treated as errors)." >&2
+  exit 1
+fi
+
+echo "pre-commit: all checks passed."
