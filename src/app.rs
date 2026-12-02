@@ -103,8 +103,6 @@ pub enum HitAction {
     ListRow(usize),
     /// A breadcrumb segment.
     Breadcrumb(NodeId),
-    /// Go to the parent directory.
-    GoParent,
     /// Copy the current directory path to the clipboard.
     CopyPath,
     /// A metric tab in the header (0 = disk, 1 = apparent, 2 = files).
@@ -334,6 +332,7 @@ pub struct App {
     pub last_body_width: u16,
     title: Option<String>,
     pub pending_toast: Option<String>,
+    pub toast_shown_at: Option<Instant>,
     pub hover: Option<NodeId>,
     pub generation: u64,
     pub map_zoom: f64,
@@ -400,6 +399,7 @@ impl App {
             last_body_width: u16::MAX,
             title: None,
             pending_toast: None,
+            toast_shown_at: None,
             hover: None,
             generation: 0,
             map_zoom: 1.0,
@@ -521,6 +521,14 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        // Auto-clear the toast after 2 seconds.
+        if let Some(shown_at) = self.toast_shown_at
+            && shown_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.pending_toast = None;
+            self.toast_shown_at = None;
+            self.dirty = true;
+        }
         self.poll_removal();
         if let Some(scan) = &self.scan {
             self.progress = Some(scan.progress.snapshot());
@@ -1307,11 +1315,12 @@ impl App {
     pub fn copy_current_path(&mut self) {
         let path = self.current_path();
         let delivered = write_clipboard(&path.display().to_string());
-        self.message = if delivered {
-            format!("Copied {} (OSC 52 clipboard).", path.display())
+        if delivered {
+            self.pending_toast = Some(format!("Copied {} to clipboard.", path.display()));
         } else {
-            format!("Clipboard unavailable; current path: {}", path.display())
-        };
+            self.pending_toast = Some(format!("Clipboard unavailable; path: {}", path.display()));
+        }
+        self.toast_shown_at = Some(Instant::now());
         self.dirty = true;
     }
 
@@ -1761,7 +1770,6 @@ impl App {
             HitAction::ListRow(index) | HitAction::SidebarRow(index) => self.click_list_row(index),
             HitAction::Breadcrumb(id) => self.navigate_to(id),
             HitAction::MetricTab(index) => self.set_metric_index(index),
-            HitAction::GoParent => self.go_parent(),
             HitAction::CopyPath => self.copy_current_path(),
             HitAction::FilterOpen => self.open_filter(),
             HitAction::FilterClear => self.clear_filter(),
