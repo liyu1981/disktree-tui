@@ -107,6 +107,18 @@ pub enum HitAction {
     GoParent,
     /// Copy the current directory path to the clipboard.
     CopyPath,
+    /// Status bar button: open / confirm.
+    StatusEnter,
+    /// Status bar button: toggle mark.
+    StatusSpace,
+    /// Status bar button: open review modal.
+    StatusR,
+    /// Status bar button: open filter field.
+    StatusFilter,
+    /// Status bar button: show help overlay.
+    StatusHelp,
+    /// Status bar button: quit the app.
+    StatusQuit,
     /// A metric tab in the header (0 = disk, 1 = apparent, 2 = files).
     MetricTab(u8),
     /// Focus the filter field in the header.
@@ -1793,6 +1805,16 @@ impl App {
             }
             HitAction::Swallow => {}
             HitAction::ContextItem(index) => self.activate_context_item(index),
+            HitAction::StatusEnter => self.enter(),
+            HitAction::StatusSpace => self.toggle_mark(),
+            HitAction::StatusR => self.open_review(),
+            HitAction::StatusFilter => self.open_filter(),
+            HitAction::StatusHelp => {
+                self.show_help = true;
+            }
+            HitAction::StatusQuit => {
+                self.should_quit = true;
+            }
         }
         self.dirty = true;
     }

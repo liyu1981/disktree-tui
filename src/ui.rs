@@ -1493,7 +1493,7 @@ fn disk_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_status(frame: &mut Frame, area: Rect, app: &mut App) {
     let theme = app.theme;
     if let Some(input) = &app.path_input {
         let text = input.text.clone();
@@ -1515,18 +1515,47 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         "READY"
     };
     let narrow = area.width < 90;
-    let hints = match mode {
-        "FILTER" => "Enter apply  Esc clear  Ctrl+U clear  ↑↓ move cursor",
+    let status_buttons: Vec<(&str, HitAction)> = match mode {
+        "FILTER" => {
+            vec![(" Enter ", HitAction::StatusEnter), (" Esc ", HitAction::FilterClear)]
+        }
         "REVIEW" => {
             if narrow {
-                "Enter confirm  D permanent  Esc back"
+                vec![
+                    (" Enter ", HitAction::StatusEnter),
+                    (" D ", HitAction::ReviewPermanent),
+                    (" Esc ", HitAction::ReviewBack),
+                ]
             } else {
-                "Enter confirm  D permanent  x exclude  Esc back"
+                vec![
+                    (" Enter ", HitAction::StatusEnter),
+                    (" D ", HitAction::ReviewPermanent),
+                    (" x ", HitAction::ReviewExclude),
+                    (" Esc ", HitAction::ReviewBack),
+                ]
             }
         }
-        "SCANNING" => "Esc cancel scan",
-        _ if narrow => "↑↓ Enter Space R / ? q",
-        _ => "↑↓ select  Enter open  Space mark  R review  / filter  ? help  q quit",
+        "SCANNING" => vec![(" Esc ", HitAction::Dismiss)],
+        _ if narrow => {
+            vec![
+                (" Enter ", HitAction::StatusEnter),
+                (" Space ", HitAction::StatusSpace),
+                (" R ", HitAction::StatusR),
+                (" / ", HitAction::StatusFilter),
+                (" ? ", HitAction::StatusHelp),
+                (" q ", HitAction::StatusQuit),
+            ]
+        }
+        _ => {
+            vec![
+                (" Enter ", HitAction::StatusEnter),
+                (" Space ", HitAction::StatusSpace),
+                (" R ", HitAction::StatusR),
+                (" / ", HitAction::StatusFilter),
+                (" ? ", HitAction::StatusHelp),
+                (" q ", HitAction::StatusQuit),
+            ]
+        }
     };
     let mut left = format!(" {mode}");
     if !app.marks.is_empty() {
@@ -1546,34 +1575,69 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         app.error_log
             .last()
             .cloned()
-            .unwrap_or_else(|| hints.to_string())
+            .unwrap_or_default()
     } else {
         app.message.clone()
     };
-    let available = area.width.saturating_sub(left.width() as u16 + 2) as usize;
-    let right = if available > hints.len() + 8 {
-        format!(
-            "{}  ·  {}",
-            truncate(&message, available.saturating_sub(hints.width() + 6)),
-            hints
-        )
+
+    // Render left text (mode + marks + message).
+    let left_style = Style::default()
+        .fg(if app.marks.is_empty() {
+            theme.muted
+        } else {
+            theme.amber
+        })
+        .bg(theme.panel);
+    let left_text = if message.is_empty() {
+        left
     } else {
-        String::new()
+        let available_msg = area
+            .width
+            .saturating_sub(left.width() as u16 + 4);
+        format!(
+            "{}  {}",
+            left,
+            truncate(&message, available_msg as usize)
+        )
     };
-    let text = format!("{left}  {right}");
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            truncate(&text, area.width.saturating_sub(1) as usize),
-            Style::default()
-                .fg(if app.marks.is_empty() {
-                    theme.muted
-                } else {
-                    theme.amber
-                })
-                .bg(theme.panel),
+            truncate(&left_text, area.width.saturating_sub(1) as usize),
+            left_style,
         ))),
         area,
     );
+
+    // Render clickable hint chips on the right side.
+    let mut x = area.right().saturating_sub(1);
+    let buf = frame.buffer_mut();
+    for (label, action) in status_buttons.iter().rev() {
+        let width = label.width() as u16;
+        if x < width {
+            break;
+        }
+        let chip_x = x.saturating_sub(width - 1);
+        buf.set_stringn(
+            chip_x,
+            area.y,
+            label,
+            width as usize,
+            Style::default()
+                .fg(theme.text)
+                .bg(theme.panel_alt)
+                .add_modifier(Modifier::BOLD),
+        );
+        app.hit_regions.push((
+            Rect {
+                x: chip_x,
+                y: area.y,
+                width,
+                height: 1,
+            },
+            *action,
+        ));
+        x = x.saturating_sub(width + 1);
+    }
 }
 
 fn draw_input_line(
