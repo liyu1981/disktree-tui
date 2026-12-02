@@ -23,27 +23,23 @@ terminal.
 cargo install --path .   # produces the `dtui` binary
 ```
 
-### Prebuilt binaries (one-liners)
+### One-liner (curl to bash / powershell)
 
-Replace `<TAG>` with the release tag (e.g. `v0.1.0`).
-
-**Linux (bash):**
+**Linux & macOS (bash):**
 
 ```sh
-TAG=<TAG>; curl -fsSL "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C ~/.local/bin && chmod +x ~/.local/bin/dtui
-```
-
-**macOS (bash):**
-
-```sh
-TAG=<TAG>; curl -fsSL "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-aarch64-apple-darwin.tar.gz" | tar -xz -C ~/.local/bin && chmod +x ~/.local/bin/dtui
+curl -fsSL https://raw.githubusercontent.com/liyu1981/disktree-tui/main/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-$TAG="<TAG>"; Invoke-WebRequest -Uri "https://github.com/liyu1981/disktree-tui/releases/download/$TAG/dtui-$TAG-x86_64-pc-windows-msvc.zip" -OutFile dtui.zip; Expand-Archive dtui.zip -DestinationPath .; Remove-Item dtui.zip
+curl -L https://raw.githubusercontent.com/liyu1981/disktree-tui/main/scripts/install.ps1 | powershell -noprofile -ExecutionPolicy Bypass -c -
 ```
+
+The scripts auto-detect your OS/architecture, download the matching release asset from GitHub
+Releases, extract it, and install `dtui` to `~/.local/bin` (Linux/macOS) or
+`%USERPROFILE%\.local\bin` (Windows). Make sure that directory is on your `PATH`.
 
 Release tarballs for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` are produced by CI for
 every `v*` tag, with a SHA-256 checksum next to each archive.
