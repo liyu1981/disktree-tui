@@ -11,7 +11,7 @@ use crossterm::event::KeyEventKind;
 use iocraft::prelude::*;
 
 use crate::app::App;
-use crate::model::{Metric, NodeKind};
+use crate::model::{format_bytes, format_count, Metric, NodeKind};
 use crate::theme::Theme;
 use crate::treemap::TileNode;
 
@@ -86,7 +86,6 @@ pub enum ViewMode {
     Map,
     List,
 }
-
 /// Root component: owns the `App` state and runs the render loop.
 #[component]
 pub fn DtuiApp(mut hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
@@ -208,8 +207,7 @@ fn Body(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
 
 /// Sidebar: Contents / Details / Disk pages.
 #[component]
-fn Sidebar(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
-    let _hooks = hooks;
+fn Sidebar(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     let _app = props.app.clone().unwrap();
 
     element! {
@@ -239,16 +237,27 @@ fn TabButton(_hooks: Hooks, props: &TabButtonProps) -> impl Into<AnyElement<'sta
     }
 }
 
-/// Main area: treemap or list.
+/// Main area: treemap or list view.
 #[component]
 fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
     let _hooks = hooks;
     let app = props.app.clone().unwrap();
+    let view = app.lock().unwrap().state.view.clone();
+
+    let main_content: AnyElement<'static> = if view == "list" {
+        element! {
+            ListView(app: app.clone())
+        }.into()
+    } else {
+        element! {
+            TreemapCanvas(app: app.clone())
+        }.into()
+    };
 
     element! {
         Box(flex_direction: FlexDirection::Column, height: 100pct, padding_left: 1, padding_right: 1) {
             Box(height: 100pct, border_style: BorderStyle::Round) {
-                Treemap(app: Some(app.clone()))
+                #(main_content)
             }
         }
     }
@@ -256,7 +265,7 @@ fn MainArea(hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>> {
 
 /// Treemap visualization - draws tiles using iocraft Canvas API with squarify layout.
 #[component]
-fn Treemap(_hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
+fn Treemap(mut _hooks: Hooks, props: &TreemapProps) -> impl Into<AnyElement<'static>> {
     let app = props.app.clone().unwrap();
 
     element! {
@@ -290,16 +299,14 @@ impl Component for TreemapCanvas {
         let mut canvas = drawer.canvas();
 
         // Clear background
-        canvas.set_background_color(
-            0,
-            0,
-            size.width as usize,
-            size.height as usize,
-            Color::Black,
-        );
+        canvas.set_background_color(0, 0, size.width as usize, size.height as usize, Color::Black);
 
         // Get tiles from map_nodes via the projection
-        let tiles: Vec<&TileNode> = app.map_nodes.iter().filter(|t| t.id >= 0).collect();
+        let tiles: Vec<&TileNode> = app
+            .map_nodes
+            .iter()
+            .filter(|t| t.id >= 0)
+            .collect();
 
         if tiles.is_empty() {
             canvas.set_text(1, 1, "No data", CanvasTextStyle::default());
@@ -359,18 +366,10 @@ impl Component for TreemapCanvas {
                 } else {
                     name.to_string()
                 };
-                let text_color = if is_marked {
-                    Color::Black
-                } else {
-                    Color::White
-                };
+                let text_color = if is_marked { Color::Black } else { Color::White };
                 let mut text_style = CanvasTextStyle::default();
                 text_style.color = Some(text_color);
-                text_style.weight = if is_selected {
-                    Weight::Bold
-                } else {
-                    Weight::Normal
-                };
+                text_style.weight = if is_selected { Weight::Bold } else { Weight::Normal };
                 canvas.set_text((x + 1) as isize, y as isize, &display, text_style);
             }
 
@@ -383,18 +382,89 @@ impl Component for TreemapCanvas {
         let mut path_style = CanvasTextStyle::default();
         path_style.color = Some(Color::White);
         path_style.weight = Weight::Normal;
-        canvas.set_text(
-            0,
-            size.height.saturating_sub(1) as isize,
-            &path_info,
-            path_style,
-        );
+        canvas.set_text(0, size.height.saturating_sub(1) as isize, &path_info, path_style);
     }
 }
 
 #[derive(Default, Props)]
 struct TreemapCanvasProps {
     pub app: Option<Arc<Mutex<App>>>,
+}
+
+/// List view: shows files in a list with marks, sizes, names.
+#[component]
+fn ListView(_hooks: Hooks, props: &ListViewProps) -> impl Into<AnyElement<'static>> {
+    let app = props.app.clone().unwrap();
+
+    let app_guard = match app.lock() {
+        Ok(a) => a,
+        Err(_) => return element! {
+            Box(height: 100pct, border_style: BorderStyle::Round) {
+                Text(content: "Error loading app state", color: Color::Red)
+            }
+        },
+    };
+
+    let items = app_guard.items.clone();
+    let selection = app_guard.selection;
+    let marks = app_guard.marks.clone();
+
+    drop(app_guard);
+
+    let list_items: Vec<AnyElement<'static>> = items
+        .iter()
+        .map(|node| {
+            let app = props.app.clone().unwrap();
+            let id = node.id;
+            let _is_selected = node.id == selection;
+            let is_marked = marks.contains_node(node.id);
+
+            let app_for_click = app.clone();
+            let handler = move |_: ()| {
+                let mut app = app_for_click.lock().unwrap();
+                app.navigate_to(id);
+            };
+
+            let size_str = format_bytes(node.size);
+            let files_str = if node.files > 1 {
+                format_count(node.files)
+            } else {
+                String::new()
+            };
+
+            let is_dir = node.kind == NodeKind::Directory;
+            let mark_char = if is_marked { "✓ " } else { "  " };
+            let dir_char = if is_dir { "📁 " } else { "📄 " };
+
+            element! {
+                Button(handler: handler, has_focus: false) {
+                    Box(flex_direction: FlexDirection::Row, height: 1) {
+                        Box(width: 4) {
+                            Text(content: mark_char, color: if is_marked { Color::Yellow } else { Color::DarkGrey })
+                        }
+                        Box(width: 2) {
+                            Text(content: dir_char, color: Color::Cyan)
+                        }
+                        Box(width: 20) {
+                            Text(content: format!("{:width$}", node.name, width=18), color: Color::White)
+                        }
+                        Box(width: 12) {
+                            Text(content: format!("{:width$}", size_str, width=10), color: Color::Green)
+                        }
+                        Box(width: 8) {
+                            Text(content: format!("{:width$}", files_str, width=6), color: Color::Grey)
+                        }
+                    }
+                }
+            }.into()
+        })
+        .collect();
+
+    element! {
+        Box(height: 100pct, border_style: BorderStyle::Round) {
+            #(list_items)
+        }
+    }
 }
 
 /// Status bar: mode, marks, message, clickable hint chips.
@@ -462,21 +532,15 @@ fn Breadcrumbs(_hooks: Hooks, props: &AppProps) -> impl Into<AnyElement<'static>
             app.navigate_to(id);
         };
         if i > 0 {
-            crumbs.push(
-                element! {
-                    Text(content: " > ", color: Color::DarkGrey)
-                }
-                .into(),
-            );
+            crumbs.push(element! {
+                Text(content: " > ", color: Color::DarkGrey)
+            }.into());
         }
-        crumbs.push(
-            element! {
-                Button(handler: handler, has_focus: false) {
-                    Text(content: format!(" {} ", label), color: Color::White)
-                }
+        crumbs.push(element! {
+            Button(handler: handler, has_focus: false) {
+                Text(content: format!(" {} ", label), color: Color::White)
             }
-            .into(),
-        );
+        }.into());
     }
 
     element! {
