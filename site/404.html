@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>404 — disktree-tui</title>
+  <meta name="robots" content="noindex" />
+  <meta name="theme-color" content="#070d0e" />
+  <link rel="icon" href="/disktree-tui/favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/disktree-tui/styles.css" />
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop-grid"></div>
+    <div class="backdrop-glow backdrop-glow-a"></div>
+  </div>
+
+  <main class="notfound shell">
+    <a class="brand" href="/disktree-tui/" aria-label="disktree-tui home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1" y="1" width="30" height="30" rx="7" fill="#0c1718" stroke="#2ee6a6" stroke-opacity=".45"/>
+        <rect x="6" y="6" width="11" height="20" rx="2" fill="#2ee6a6" fill-opacity=".9"/>
+        <rect x="19" y="6" width="7" height="9" rx="1.5" fill="#f5b84a" fill-opacity=".9"/>
+        <rect x="19" y="17" width="7" height="9" rx="1.5" fill="#f2545b" fill-opacity=".85"/>
+      </svg>
+      <span class="brand-name">dtui</span>
+    </a>
+    <p class="kicker">Error 404</p>
+    <h1>Path not found.</h1>
+    <p class="lede">This tile is not in the treemap. It may have been moved, marked, or never existed.</p>
+    <pre class="notfound-code"><code><span class="c-prompt">$</span> dtui ~/</code></pre>
+    <a class="btn btn-primary" href="/disktree-tui/">Back to the map</a>
+  </main>
+</body>
+</html>
